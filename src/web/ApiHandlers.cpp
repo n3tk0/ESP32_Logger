@@ -1729,6 +1729,12 @@ static void wifiTestTaskFn(void* /*arg*/) {
         vTaskDelay(pdMS_TO_TICKS(300));     // let the 202 reach the browser
         WiFi.disconnect(/*wifioff=*/false, /*eraseap=*/false);
         vTaskDelay(pdMS_TO_TICKS(200));
+    } else if (priorMode == WIFI_AP_STA) {
+        // tickWifiFallback() was trying the configured network: end that, so
+        // that WL_CONNECTED below can only mean the tested one.
+        WiFi.disconnect(/*wifioff=*/false, /*eraseap=*/false);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        priorMode = WIFI_AP;
     }
     WiFi.mode(WIFI_AP_STA);
     // The probe asks for an address; the configured fixed one belongs to the

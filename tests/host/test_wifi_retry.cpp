@@ -42,6 +42,17 @@ static void test_waits_for_the_wifi_test() {
     CHECK_EQ(r.step(2 * W, 0, false, false), WifiRetry::TRY);
 }
 
+static void test_wifi_test_started_during_an_attempt() {
+    WifiRetry r;
+    r.step(0, 0, false, false);
+    CHECK_EQ(r.step(W, 0, false, false), WifiRetry::TRY);
+    // Linked, but to the network under test: no SWITCH, and no GIVE_UP later.
+    CHECK_EQ(r.step(W + 1000, 0, true, true), WifiRetry::NONE);
+    CHECK(!r.trying());
+    CHECK_EQ(r.step(W + C + 1000, 0, false, true), WifiRetry::NONE);
+    CHECK_EQ(r.step(W + C + 1000 + W, 0, false, false), WifiRetry::TRY);
+}
+
 static void test_millis_rollover() {
     WifiRetry r;
     const uint32_t t = 0xFFFFFFFFu - W / 2;
@@ -55,6 +66,7 @@ int main() {
     RUN(test_gives_up_and_waits_the_full_time_again);
     RUN(test_a_phone_on_the_ap_comes_first);
     RUN(test_waits_for_the_wifi_test);
+    RUN(test_wifi_test_started_during_an_attempt);
     RUN(test_millis_rollover);
     return SUMMARY();
 }

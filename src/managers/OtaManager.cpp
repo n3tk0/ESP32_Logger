@@ -111,6 +111,9 @@ void OtaManager::boot() {
 // ---------------------------------------------------------------------------
 void OtaManager::tick(uint32_t nowMs) {
     if (s_confirmed || !s_pending) return;
+    // Safe mode runs none of what a new image has to prove. It stays pending,
+    // so the next restart brings the previous firmware back.
+    if (g_safeMode) return;
     // Manual-confirm mode: never auto-confirm. The image stays pending until
     // an explicit /api/ota/confirm, or rolls back on the next crash.
     if (s_requireManualConfirm) return;
@@ -184,7 +187,7 @@ bool OtaManager::confirm() {
 // ---------------------------------------------------------------------------
 void OtaManager::confirmHealthyStop(const char* what) {
     if (s_confirmed || !s_pending) return;
-    if (s_requireManualConfirm && strcmp(what, "sleep") != 0) {
+    if (g_safeMode || (s_requireManualConfirm && strcmp(what, "sleep") != 0)) {
         _logOtaEvent("NOT_CONFIRMED");   // the previous firmware boots next
         return;
     }

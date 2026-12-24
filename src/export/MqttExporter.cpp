@@ -15,6 +15,7 @@
 static constexpr uint32_t HA_DISCOVERY_AFTER_MS = 90000;
 
 MqttExporter::~MqttExporter() {
+    if (_alerts) vQueueDelete(_alerts);
     if (_client.connected()) _client.disconnect();
     _client.clearClient();
     if (_stream) {

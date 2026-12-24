@@ -33,6 +33,9 @@ public:
     /// WiFi test on the network page).
     Action step(uint32_t now, int stations, bool linkUp, bool busy) {
         if (_trying) {
+            // The WiFi test took the radio over: a link now is the tested
+            // network's, and ending the attempt would end the test.
+            if (busy) { _trying = false; _waiting = false; return NONE; }
             if (linkUp) { _trying = false; _waiting = false; return SWITCH; }
             if (stations > 0 || now - _since >= WIFI_RETRY_CONNECT_MS) {
                 _trying = false;

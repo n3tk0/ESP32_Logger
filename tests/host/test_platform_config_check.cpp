@@ -3,10 +3,15 @@
 #include <ArduinoJson.h>
 #include "src/web/PlatformConfigCheck.h"
 
+// Whole and through the filter /save_platform reads with: the same answer.
 static bool ok(const char* json) {
-    JsonDocument doc;
+    JsonDocument doc, filter, part;
+    platformConfigFilter(filter);
     if (deserializeJson(doc, json)) return false;
-    return platformConfigProblem(doc) == nullptr;
+    if (deserializeJson(part, json, DeserializationOption::Filter(filter))) return false;
+    const bool whole = platformConfigProblem(doc) == nullptr;
+    CHECK_EQ(platformConfigProblem(part) == nullptr, whole);
+    return whole;
 }
 
 static void test_real_documents_pass() {
@@ -25,6 +30,9 @@ static void test_what_would_lose_the_config_is_refused() {
     CHECK(!ok(R"({"mode":"Continuous"})"));
     CHECK(!ok(R"({"mode":1,"sensors":[]})"));
     CHECK(!ok(R"({"mode":"continuous","sensors":{}})"));
+    CHECK(!ok(R"({"mode":"continuous","sensors":5})"));
+    CHECK(!ok(R"({"mode":"continuous","sensors":"x"})"));
+    CHECK(!ok(R"({"mode":"continuous","sensors":null})"));
 }
 
 int main() {

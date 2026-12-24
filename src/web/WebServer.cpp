@@ -2436,6 +2436,12 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                         delete static_cast<String*>(req->_tempObject);
                     req->_tempObject = nullptr;
                 });
+                // Too large by the request's own length (1 KB is more than the
+                // multipart headers take): refused before any memory is.
+                if (req->contentLength() > kImportMax + 1024) {
+                    req->_tempObject = reinterpret_cast<void*>(2);
+                    return;
+                }
                 String* buf = new (std::nothrow) String();
                 if (!buf) {
                     // Flag OOM with a sentinel instead of sending here: the
@@ -2685,10 +2691,6 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                     // leaves no trace of this, and it is the difference
                     // between "someone else is flashing" and "out of memory".
                     const bool wasBusy = Update.isRunning();
-                    // This upload overwrites the slot a pending image would
-                    // go back to, and it came through this image's own web
-                    // page: confirm it now (see OtaManager::confirm()).
-                    if (!wasBusy && OtaManager::isPendingVerify()) OtaManager::confirm();
                     if (!Update.begin(UPDATE_SIZE_UNKNOWN)) {
                         Update.printError(Log);
                         ctx->rejected    = true;
@@ -2697,6 +2699,10 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                         return;
                     }
                     ctx->otaOpen = true;
+                    // This upload overwrites the slot a pending image would
+                    // go back to, and it came through this image's own web
+                    // page: confirm it now (see OtaManager::confirm()).
+                    if (OtaManager::isPendingVerify()) OtaManager::confirm();
                     // Initialise the hasher exactly once per upload, regardless
                     // of whether verification was requested — the cost is tiny
                     // and lets us log the actual digest for debugging.
@@ -2940,8 +2946,7 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                 File in = configFs()->open(PCFG_TMP, FILE_READ);
                 if (!in || in.size() != total) return fail(507, "storage full, not saved");
                 JsonDocument filter;
-                filter["mode"]    = true;
-                filter["sensors"][0]["type"] = true;
+                platformConfigFilter(filter);
                 JsonDocument doc;
                 const DeserializationError e = deserializeJsonFile(doc, in, filter);
                 in.close();

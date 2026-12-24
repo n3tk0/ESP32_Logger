@@ -13,6 +13,12 @@
 #include <ArduinoJson.h>
 #include <string.h>
 
+/// Which parts of the document the check needs; the rest can be many KB.
+inline void platformConfigFilter(JsonDocument& filter) {
+    filter["mode"]               = true;
+    filter["sensors"][0]["type"] = true;
+}
+
 /// nullptr when `doc` may be saved, else the reason in a few plain words.
 inline const char* platformConfigProblem(JsonVariantConst doc) {
     if (!doc.is<JsonObjectConst>()) return "not a configuration, not saved";
@@ -25,7 +31,9 @@ inline const char* platformConfigProblem(JsonVariantConst doc) {
                    strcmp(m, "continuous") != 0))
             return "unknown mode, not saved";
     }
-    if (!sensors.isNull() && !sensors.is<JsonArrayConst>())
+    // "Is there one", not "is it null": the filter lets only a list through
+    // and leaves null in place of anything else.
+    if (!sensors.isUnbound() && !sensors.is<JsonArrayConst>())
         return "sensors is not a list, not saved";
     return nullptr;
 }

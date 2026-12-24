@@ -193,7 +193,7 @@ void pruneArchives(fs::FS& fs, const char* path) {
     const char* dot   = strrchr(base, '.');
     if (!dot) dot = base + strlen(base);
     char dir[72];
-    snprintf(dir, sizeof(dir), "%.*s", slash > path ? (int)(slash - path) : 1, slash ? path : "/");
+    snprintf(dir, sizeof(dir), "%.*s", slash && slash != path ? (int)(slash - path) : 1, slash ? path : "/");
 
     for (int k = 0; k < 8; k++) {
         const size_t total = LittleFS.totalBytes(), used = LittleFS.usedBytes();
