@@ -115,7 +115,8 @@ bool AlertEngine::begin(fs::FS& fs, const char* path) {
 // Whether these conditions can ever be met.
 static bool canHold(const AlertCond* c, int n) {
     for (int i = 0; i < n; i++)
-        if (c[i].op == AOP_NEVER || (alertOpIsChange(c[i].op) && !(c[i].value > 0.0f))) return false;
+        if (c[i].op == AOP_NEVER || !c[i].sensor[0] || !c[i].metric[0] ||
+            (alertOpIsChange(c[i].op) && !(c[i].value > 0.0f))) return false;
     return true;
 }
 
@@ -224,6 +225,8 @@ static void condToJson(JsonObject o, const AlertCond& c) {
 bool AlertEngine::_parseRule(JsonObjectConst o, Rule& r) const {
     const char* id = o["id"] | "";
     if (!id[0]) return false;
+    // Anything but a list there would read as no further conditions.
+    if (!o["and"].isNull() && !o["and"].is<JsonArrayConst>()) return false;
     JsonArrayConst more = o["and"];
     if (more.size() >= (size_t)ALERT_MAX_CONDS) return false;
 
@@ -398,6 +401,16 @@ void AlertEngine::evaluate(const SensorReading& r, uint32_t nowTs) {
 }
 
 // ---------------------------------------------------------------------------
+// `firing` is as of the last reading of any sensor; with all of them quiet
+// nothing has ended it.
+bool AlertEngine::_fires(const Rule& r, uint32_t nowTs) {
+    if (!r.enabled || !r.firing || nowTs < r.snooze_until) return false;
+    for (int c = 0; c < r.conds; c++)
+        if (!r.cond[c].holds(nowTs)) return false;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 bool AlertEngine::firingRule(const char* sensor, const char* metric, uint32_t nowTs,
                              AlertCond& out) const {
     if (!_mutex) return false;
@@ -405,7 +418,7 @@ bool AlertEngine::firingRule(const char* sensor, const char* metric, uint32_t no
     if (!g.isLocked()) return false;
     for (int i = 0; i < _ruleCount; i++) {
         const Rule& r = _rules[i];
-        if (!r.enabled || !r.firing || nowTs < r.snooze_until) continue;
+        if (!_fires(r, nowTs)) continue;
         for (int c = 0; c < r.conds; c++) {
             if (!r.cond[c].is(sensor, metric)) continue;
             out = r.cond[c];
@@ -423,12 +436,7 @@ int AlertEngine::showing(uint32_t nowTs, AlertShown* out, int max) const {
     int n = 0;
     for (int i = 0; i < _ruleCount; i++) {
         const Rule& r = _rules[i];
-        if (!(r.actions & ACTION_KINDLE) || !r.enabled || !r.firing || nowTs < r.snooze_until) continue;
-        // `firing` is as of the last reading of any sensor; with all of them
-        // quiet nothing has ended it.
-        bool all = true;
-        for (int c = 0; c < r.conds; c++) all = all && r.cond[c].holds(nowTs);
-        if (!all) continue;
+        if (!(r.actions & ACTION_KINDLE) || !_fires(r, nowTs)) continue;
         // Into its place among those found so far, the newest first.
         int at = n < max ? n : max;
         while (at > 0 && out[at - 1].since < r.lastFiredTs) {
@@ -534,7 +542,7 @@ bool AlertEngine::hasToasts() const {
 }
 
 // ---------------------------------------------------------------------------
-void AlertEngine::toJson(JsonDocument& doc) const {
+void AlertEngine::toJson(JsonDocument& doc, uint32_t nowTs) const {
     if (!_mutex) {
         // Surface the failure so the UI can show a meaningful error instead of
         // silently rendering an empty alerts panel.
@@ -561,7 +569,7 @@ void AlertEngine::toJson(JsonDocument& doc) const {
         const Rule& rule = _rules[i];
         JsonObject o = rArr.add<JsonObject>();
         _ruleToJson(o, rule);
-        o["firing"]      = rule.firing;
+        o["firing"]      = nowTs ? _fires(rule, nowTs) : rule.firing;
         o["last_fired"]  = rule.lastFiredTs;
     }
     _histToJson(doc["history"].to<JsonArray>());

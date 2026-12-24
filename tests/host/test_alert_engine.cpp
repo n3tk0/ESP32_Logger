@@ -133,6 +133,8 @@ static void test_what_cannot_be_taken_changes_nothing() {
     CHECK(!e.fromJson((const uint8_t*)"{\"rule_id\":\"hot\"}", 17));
     CHECK(!setRules(e, "{\"id\":\"r\",\"expr\":{\"sensor\":\"a\",\"metric\":\"b\",\"op\":\"!=\",\"value\":1}}"));
     CHECK(!setRules(e, "{\"id\":\"r\",\"expr\":{\"sensor\":\"a\",\"metric\":\"b\",\"op\":\"drop\",\"value\":0}}"));
+    CHECK(!setRules(e, ("{\"id\":\"r\",\"expr\":" + c + ",\"and\":" + c + "}").c_str()));    // not a list
+    CHECK(!setRules(e, ("{\"id\":\"r\",\"expr\":" + c + ",\"and\":[5]}").c_str()));          // nor conditions
     g_full = true;                                     // valid, but it cannot be saved
     CHECK(!setRules(e, ("{\"id\":\"new\",\"enabled\":true,\"expr\":" + c + "}").c_str()));
     g_full = false;
@@ -211,6 +213,13 @@ static void test_a_quiet_sensor_ends_the_alert() {
     CHECK(firing(e, "out", "humidity", T0 + 1));
     feed(e, "in", "lux", 1, T0 + ALERT_STALE_S);
     CHECK(firing(e, "out", "humidity", T0 + ALERT_STALE_S));
+    // Shown so with nothing at all coming in, too.
+    JsonDocument doc;
+    e.toJson(doc, T0 + ALERT_STALE_S);
+    CHECK(doc["rules"][0]["firing"] == true);
+    e.toJson(doc, T0 + ALERT_STALE_S + 1);
+    CHECK(doc["rules"][0]["firing"] == false);
+    CHECK(!firing(e, "out", "humidity", T0 + ALERT_STALE_S + 1));
     feed(e, "in", "lux", 1, T0 + ALERT_STALE_S + 1);
     CHECK(!firing(e, "out", "humidity", T0 + ALERT_STALE_S + 1));
 }

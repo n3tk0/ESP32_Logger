@@ -71,7 +71,8 @@ public:
     void evaluate(const SensorReading& r, uint32_t nowTs);
 
     // Serialise current state (rules + history) for GET /api/alerts.
-    void toJson(JsonDocument& doc) const;
+    // `nowTs`: with it a rule whose sensors have all gone quiet is not firing.
+    void toJson(JsonDocument& doc, uint32_t nowTs = 0) const;
 
     // Replace rules from a POST body (whole-document JSON replace).
     // Saves to LittleFS immediately.  Returns false on parse error.
@@ -164,6 +165,7 @@ private:
 
     // ---- Helpers ------------------------------------------------------------
     AlertTrend* _trendFor(const char* sensor, const char* metric) const;
+    static bool _fires(const Rule& r, uint32_t nowTs);
     bool  _trendsMissing = false;  // one of them found no memory
     bool  _syncTrends();           // make and drop histories to fit _rules
     static AlertValues _measured(const Rule& rule);

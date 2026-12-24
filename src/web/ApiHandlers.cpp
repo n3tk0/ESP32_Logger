@@ -2056,7 +2056,7 @@ static void handleApiBackup(AsyncWebServerRequest* req) {
 // ---------------------------------------------------------------------------
 static void handleApiAlertsGet(AsyncWebServerRequest* req) {
     JsonDocument doc;
-    alertEngine.toJson(doc);
+    alertEngine.toJson(doc, (uint32_t)time(nullptr));
     sendJsonResponse(req, doc);
 }
 
