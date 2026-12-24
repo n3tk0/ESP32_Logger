@@ -41,6 +41,14 @@ inline uint32_t kdAgeSec(uint32_t ts, uint32_t now) {
     return (ts < REAL || now < REAL || now <= ts) ? 0u : now - ts;
 }
 
+/// The age of a reading heard `heard` seconds into this uptime, which is now
+/// `up`: the older of what the two clocks say. Before the time is set the
+/// stamps say nothing, and a sensor that has stopped would stay fresh for good.
+inline uint32_t kdHeardAge(uint32_t ts, uint32_t now, uint32_t heard, uint32_t up) {
+    const uint32_t byStamp = kdAgeSec(ts, now), byUptime = up > heard ? up - heard : 0u;
+    return byStamp > byUptime ? byStamp : byUptime;
+}
+
 inline KdAge kdAgeState(uint32_t age) {
     return age >= KINDLE_GONE_SEC ? KDA_GONE : age >= KINDLE_OLD_SEC ? KDA_OLD : KDA_FRESH;
 }
@@ -76,6 +84,7 @@ struct KdLast {
     uint32_t key = 0;        ///< whose reading it is — kdLastKey(); 0 for none
     float    value = 0;
     uint32_t ts = 0;
+    uint32_t heard = 0;      ///< uptime when it came, in seconds — kdHeardAge()
     char     unit[12] = {0};
     bool     amb = false;    ///< humidity: the self-heating-corrected figure
 };
@@ -94,7 +103,8 @@ inline uint32_t kdLastKey(const KindleSlot& s) {
 /// figure when the sensor sends one, and the raw one only when that has
 /// stopped coming: the page's rule for as long as it has had one.
 inline bool kdLastOffer(KdLast& e, const KindleSlot& s, const char* sensorId,
-                        const char* metric, const char* unit, float value, uint32_t ts) {
+                        const char* metric, const char* unit, float value, uint32_t ts,
+                        uint32_t up) {
     if (!s.used() || strcmp(s.sensorId, sensorId) != 0) return false;
     bool amb = false;
     if (strcmp(s.metric, metric) != 0) {
@@ -106,6 +116,7 @@ inline bool kdLastOffer(KdLast& e, const KindleSlot& s, const char* sensorId,
     e.key = key;
     e.value = value;
     e.ts = ts;
+    e.heard = up;
     e.amb = amb;
     strncpy(e.unit, unit ? unit : "", sizeof(e.unit) - 1);
     e.unit[sizeof(e.unit) - 1] = '\0';

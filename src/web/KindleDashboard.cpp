@@ -464,17 +464,22 @@ static Latest humidityOf(const char* sensorId) {
 static KdLast       s_last[KZ_COUNT];
 static portMUX_TYPE s_lastMux = portMUX_INITIALIZER_UNLOCKED;
 
+/// Seconds since boot. Not millis(), which starts again after 49 days.
+static uint32_t kdUptime() { return (uint32_t)(esp_timer_get_time() / 1000000); }
+
 void kindleNoteReading(const SensorReading& r) {
+    const uint32_t up = kdUptime();
     KindleSlot sl;
     for (int i = 0; i < KZ_COUNT; i++) {
         if (!kdSlotFor(i, r.sensorId, sl)) continue;
         portENTER_CRITICAL(&s_lastMux);
-        kdLastOffer(s_last[i], sl, r.sensorId, r.metric, r.unit, r.value, r.timestamp);
+        kdLastOffer(s_last[i], sl, r.sensorId, r.metric, r.unit, r.value, r.timestamp, up);
         portEXIT_CRITICAL(&s_lastMux);
     }
 }
 
-static Latest slotReading(int zone, const KindleSlot& s) {
+/// What a place shows, and into `age` how old it is.
+static Latest slotReading(int zone, const KindleSlot& s, uint32_t now, uint32_t& age) {
     const uint32_t key = kdLastKey(s);
     portENTER_CRITICAL(&s_lastMux);
     const KdLast e = s_last[zone];
@@ -485,20 +490,26 @@ static Latest slotReading(int zone, const KindleSlot& s) {
         out.ts    = e.ts;
         out.ok    = true;
         memcpy(out.unit, e.unit, sizeof(out.unit));
+        age = kdHeardAge(e.ts, now, e.heard, kdUptime());
         return out;
     }
     // A place just pointed at a sensor that has not reported since.
-    if (strcmp(s.metric, "humidity") == 0) return humidityOf(s.sensorId);
-    return latestOf(s.sensorId, s.metric);
+    const Latest out = strcmp(s.metric, "humidity") == 0 ? humidityOf(s.sensorId)
+                                                         : latestOf(s.sensorId, s.metric);
+    age = kdAgeSec(out.ts, now);
+    return out;
 }
 
-/// When a reading was last heard, in whichever place it stands.
-static uint32_t kdLastSeen(const char* sensorId, const char* metric) {
+/// How old a reading is, in whichever place it stands.
+static uint32_t kdLastAge(const char* sensorId, const char* metric, uint32_t now) {
     const KindleZones& zones = kdSlots();
     for (int i = 0; i < KZ_COUNT; i++)
-        if (!strcmp(zones.z[i].sensorId, sensorId) && !strcmp(zones.z[i].metric, metric))
-            return slotReading(i, zones.z[i]).ts;
-    return latestOf(sensorId, metric).ts;
+        if (!strcmp(zones.z[i].sensorId, sensorId) && !strcmp(zones.z[i].metric, metric)) {
+            uint32_t age;
+            slotReading(i, zones.z[i], now, age);
+            return age;
+        }
+    return kdAgeSec(latestOf(sensorId, metric).ts, now);
 }
 
 // ---------------------------------------------------------------------------
@@ -659,13 +670,13 @@ static void kdChartPick(const KindleConfig& skin, KdChartPick& p) {
     p.pressUnit = skin.pressureUnit;
 }
 
-static uint32_t kdLastSeen(const char* sensorId, const char* metric);
+static uint32_t kdLastAge(const char* sensorId, const char* metric, uint32_t now);
 
 /// The alerts firing on what the two lines show, for the chart's heading and
 /// its rules.
 static void kdChartAlerts(KdChartPick& p, uint32_t now) {
     for (int s = 0; s < 2; s++)
-        if (p.on[s] && kdAgeState(kdAgeSec(kdLastSeen(p.id[s], p.metric[s]), now)) == KDA_FRESH)
+        if (p.on[s] && kdAgeState(kdLastAge(p.id[s], p.metric[s], now)) == KDA_FRESH)
             kdAlertFor(p.id[s], p.metric[s], now, p.pressUnit, p.alert[s], sizeof(p.alert[s]), &p.limit[s]);
 }
 
@@ -1480,14 +1491,16 @@ static void kdResolveZones(const KindleConfig& skin, KdResolved out[KZ_COUNT], u
         const KindleSlot& sl = zones.z[i];
         if (!sl.used()) continue;
 
-        Latest rd = slotReading(i, sl);
+        uint32_t age;
+        Latest rd = slotReading(i, sl, now, age);
         const bool have = rd.ok && isfinite(rd.value);
         if (!have) {
             if (!hold) continue;
             rd = Latest();
             rd.value = 0.0f;
+            age = 0;
         }
-        out[i].age   = kdAgeSec(rd.ts, now);
+        out[i].age   = age;
         out[i].state = have ? kdAgeState(out[i].age) : (uint8_t)KDA_GONE;
         const bool gone = out[i].state == KDA_GONE;
 

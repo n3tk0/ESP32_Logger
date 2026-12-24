@@ -30,6 +30,11 @@ static void test_age() {
     CHECK_EQ(kdAgeSec(NOW + 5, NOW), 0u);     // a node a little ahead of us
     CHECK_EQ(kdAgeSec(0, NOW), 0u);
     CHECK_EQ(kdAgeSec(NOW, 1234), 0u);        // our own clock not set yet
+    // The clock was never set, or only after the sensor stopped: uptime tells.
+    CHECK_EQ(kdHeardAge(100, 20000, 99, 19999), 19900u);
+    CHECK_EQ(kdHeardAge(100, NOW, 99, 19999), 19900u);
+    CHECK_EQ(kdHeardAge(NOW - 90, NOW, 500, 510), 90u);  // came late
+    CHECK_EQ(kdHeardAge(NOW, NOW, 510, 510), 0u);
     CHECK_EQ(kdAgeState(0), KDA_FRESH);
     CHECK_EQ(kdAgeState(KINDLE_OLD_SEC - 1), KDA_FRESH);
     CHECK_EQ(kdAgeState(KINDLE_OLD_SEC), KDA_OLD);
@@ -63,10 +68,11 @@ static void test_no_negative_zero() {
 static void test_the_last_reading_of_a_place() {
     KdLast e;
     KindleSlot s = slot("out", "temperature");
-    CHECK(!kdLastOffer(e, s, "in", "temperature", "C", 1.0f, NOW));
-    CHECK(!kdLastOffer(e, s, "out", "pressure", "hPa", 1.0f, NOW));
+    CHECK(!kdLastOffer(e, s, "in", "temperature", "C", 1.0f, NOW, 0));
+    CHECK(!kdLastOffer(e, s, "out", "pressure", "hPa", 1.0f, NOW, 0));
     CHECK_EQ(e.key, 0u);
-    CHECK(kdLastOffer(e, s, "out", "temperature", "C", 8.4f, NOW));
+    CHECK(kdLastOffer(e, s, "out", "temperature", "C", 8.4f, NOW, 7));
+    CHECK_EQ(e.heard, 7u);
     CHECK_EQ(e.key, kdLastKey(s));
     CHECK(e.value == 8.4f && e.ts == NOW);
     // The place is pointed at something else: what it holds is not that.
@@ -76,26 +82,26 @@ static void test_the_last_reading_of_a_place() {
     CHECK(kdLastKey(slot("ab", "c")) != kdLastKey(slot("a", "bc")));
     // An empty place takes nothing, and a long unit is cut, not run over.
     KindleSlot none;
-    CHECK(!kdLastOffer(e, none, "", "", "", 1.0f, NOW));
-    CHECK(kdLastOffer(e, s, "out", "temperature", "a-very-long-unit", 1.0f, NOW));
+    CHECK(!kdLastOffer(e, none, "", "", "", 1.0f, NOW, 0));
+    CHECK(kdLastOffer(e, s, "out", "temperature", "a-very-long-unit", 1.0f, NOW, 0));
     CHECK_EQ(strlen(e.unit), sizeof(e.unit) - 1);
-    CHECK(kdLastOffer(e, s, "out", "temperature", nullptr, 1.0f, NOW));
+    CHECK(kdLastOffer(e, s, "out", "temperature", nullptr, 1.0f, NOW, 0));
     CHECK_STREQ(e.unit, "");
 }
 
 static void test_corrected_humidity_is_preferred() {
     KdLast e;
     const KindleSlot s = slot("bme", "humidity");
-    CHECK(kdLastOffer(e, s, "bme", "humidity", "%", 30, NOW));
-    CHECK(kdLastOffer(e, s, "bme", "humidity_amb", "%", 44, NOW));
-    CHECK(!kdLastOffer(e, s, "bme", "humidity", "%", 31, NOW + 10));
+    CHECK(kdLastOffer(e, s, "bme", "humidity", "%", 30, NOW, 0));
+    CHECK(kdLastOffer(e, s, "bme", "humidity_amb", "%", 44, NOW, 0));
+    CHECK(!kdLastOffer(e, s, "bme", "humidity", "%", 31, NOW + 10, 0));
     CHECK(e.value == 44.0f);
     // It has stopped coming: the raw one is better than an old one.
-    CHECK(kdLastOffer(e, s, "bme", "humidity", "%", 32, NOW + 601));
+    CHECK(kdLastOffer(e, s, "bme", "humidity", "%", 32, NOW + 601, 0));
     CHECK(e.value == 32.0f && !e.amb);
     // A place that names the corrected one itself never takes the raw.
     KdLast a;
-    CHECK(!kdLastOffer(a, slot("bme", "humidity_amb"), "bme", "humidity", "%", 1, NOW));
+    CHECK(!kdLastOffer(a, slot("bme", "humidity_amb"), "bme", "humidity", "%", 1, NOW, 0));
 }
 
 static void test_alert_words() {
