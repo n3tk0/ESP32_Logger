@@ -1078,6 +1078,7 @@ with sync_playwright() as p:
           "a 503 on the places is asked again")
 
     # The live values arriving late do not take a half-typed caption with them.
+    pg.evaluate("kdActivateTab('zones')")
     pg.evaluate("if (kdOpen !== 'hero') kindleZoneOpen('hero')")
     pg.wait_for_timeout(200)
     pg.evaluate("document.querySelector('#kd-zones .kd-fields input.input').focus()")
