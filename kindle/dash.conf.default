@@ -166,7 +166,9 @@ MENU_LBL2=Find|Next|Battery|Info|Back
 # What the bar says while it is asking whether you meant Exit.
 SURE_LBL=Tap the bar again to exit
 
-# The three power modes, as the footer status line names them.
+# The three power modes, as the footer status line names them. These words and
+# the bar's follow the dashboard's language as long as they are the shipped ones;
+# words of your own are drawn as you typed them.
 MODE_LBL=awake|radio off|asleep
 
 # ── Waking it up ─────────────────────────────────────────────────────────────
@@ -207,8 +209,8 @@ QUIET_EVERY=15
 # ── The footer status line ───────────────────────────────────────────────────
 # The right-hand end of the footer: how full THIS Kindle is (the battery badge
 # on the page belongs to the outdoor node), which power mode it is actually in
-# — a panel inside its wake window is awake whatever POWER says — and, in
-# brackets when the collector has stopped answering, the time it last did.
+# — a panel inside its wake window is awake whatever POWER says — or that it
+# is charging. Below 20 % off the charger it is a black plate instead.
 # 1 = on.
 STATUS=1
 

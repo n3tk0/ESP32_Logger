@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 
 #include "../pipeline/TrendRing.h"
 
@@ -178,6 +179,13 @@ inline void chartScale(float& lo, float& hi, float& span) {
     if (span < 0.001f) span = 1.0f;  // safety
 }
 
+/// Where an alert's limit falls between the top and the bottom of the plot, or
+/// -1 when it is not on it.
+inline int chartLimitY(float v, float lo, float hi, int top, int bottom) {
+    if (!(v >= lo && v <= hi) || !(hi > lo)) return -1;
+    return top + (int)((hi - v) / (hi - lo) * (float)(bottom - top));
+}
+
 // Rendering context for the BMP chart, computed once and shared across chunks.
 struct ChartBmpCtx {
     uint16_t W, H;
@@ -198,6 +206,11 @@ struct ChartBmpCtx {
     /// as the first — a temperature and a pressure share no axis. Its values
     /// go down the right; ChartBmp::marginR(w, true) leaves room for them.
     bool ownB = false;
+    /// The limit of an alert that is firing on each line's reading, or NaN: a
+    /// dashed rule across the plot, when it is inside the scale. The scale is
+    /// the readings' alone — a limit far off would press the curve flat.
+    float limit[2] = {NAN, NAN};
+    int   limitY[2];
     float yScale;  // (B - T) / span
     float loB, hiB, spanB, yScaleB;  // the second line's, when ownB
 
@@ -248,6 +261,9 @@ struct ChartBmpCtx {
             loB = lo; hiB = hi; spanB = span;
         }
         yScaleB = (float)(B - T) / spanB;
+
+        limitY[0] = chartLimitY(limit[0], lo, hi, T, B);
+        limitY[1] = haveIn ? chartLimitY(limit[1], loB, hiB, T, B) : -1;
 
         // Precompute positions
         for (int i = 0; i < TrendRing::HOURS; i++) {
@@ -320,6 +336,12 @@ struct ChartBmpCtx {
                 }
             }
         }
+
+        // ── The limit of a firing alert (2px, #000, dashed 12-6) ──
+        for (int s = 0; s < 2; s++)
+            if (limitY[s] >= 0 && (y == limitY[s] || y == limitY[s] + 1))
+                for (int x = L; x <= R; x++)
+                    if ((x - L) % 18 < 12) setPixel4(row, x, 0);
 
         // ── Outdoor mean line (3px wide, #000) ──
         renderLine(row, y, 1, 0);

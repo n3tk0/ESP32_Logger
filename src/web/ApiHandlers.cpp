@@ -1019,6 +1019,10 @@ static void handleKindleConfigPost(AsyncWebServerRequest* req) {
 // enum. The form has to name them somewhere, and deriving that list here means
 // a place added later appears in the editor without anyone remembering to add
 // it in two codebases.
+static void kdSlotsBusy(AsyncWebServerRequest* req) {
+    req->send(503, "application/json", "{\"ok\":false,\"error\":\"places not read yet, try again\"}");
+}
+
 static void handleKindleSlotsGet(AsyncWebServerRequest* req) {
     // THE THIRD CONSUMER OF kdT(), and the one that was reading whatever the
     // last /kindle request left behind. kdSlotLabel() and the two group
@@ -1028,6 +1032,10 @@ static void handleKindleSlotsGet(AsyncWebServerRequest* req) {
     // and a Kindle polling /kindle/data flipped it back on the next reload
     // with nobody touching anything.
     kdLangBegin(config.kindle.lang);
+
+    // The places on the card, or an error — never the built-in ones in their
+    // stead: the editor would show them, and one Save would make them real.
+    if (!kindleSlotsReady()) { kdSlotsBusy(req); return; }
 
     JsonDocument doc;
     const KindleZones& zones = kdSlots();
@@ -1084,6 +1092,7 @@ static void handleKindleSlotsGet(AsyncWebServerRequest* req) {
 
 static void handleKindleSlotsPost(AsyncWebServerRequest* req, uint8_t* data, size_t len) {
     if (!requireMutatingAuth(req)) return;
+    if (!kindleSlotsReady()) { kdSlotsBusy(req); return; }
 
     JsonDocument doc;
     if (deserializeJson(doc, (const char*)data, len) != DeserializationError::Ok) {
@@ -1136,9 +1145,8 @@ static void handleKindleSlotsPost(AsyncWebServerRequest* req, uint8_t* data, siz
         return;
     }
 
-    // Only now. The renderers read this without a lock, so it is replaced once,
-    // after the write that makes it survive a reboot.
-    kdSlots() = fresh;
+    // Only now, after the write that makes it survive a reboot.
+    kdSlotsSet(fresh);
     kindleTrackTrends();   // a place's "24 h line" may have changed
 
     JsonDocument res;

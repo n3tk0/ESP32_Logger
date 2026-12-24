@@ -746,7 +746,7 @@ void appendForecastSection(String& out, int columns, bool hourly) {
     if (isfinite(d.windKph)) {
         out += kdT("wind ", "вятър ");
         out += (int)(d.windKph + 0.5f);
-        out += F(" km/h");
+        out += kdT(" km/h", " км/ч");
     }
     // Age, not the fetch time: it answers "should I believe this?" without the
     // reader doing arithmetic against a clock.

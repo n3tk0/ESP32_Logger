@@ -212,6 +212,23 @@ void AlertEngine::evaluate(const SensorReading& r, uint32_t nowTs) {
 }
 
 // ---------------------------------------------------------------------------
+bool AlertEngine::firingRule(const char* sensor, const char* metric, uint32_t nowTs,
+                             char* op, float& threshold) const {
+    if (!_mutex) return false;
+    MutexGuard g(_mutex, pdMS_TO_TICKS(100));
+    if (!g.isLocked()) return false;
+    for (int i = 0; i < _ruleCount; i++) {
+        const Rule& r = _rules[i];
+        if (!r.enabled || !r.firing || nowTs < r.snooze_until) continue;
+        if (strcmp(r.sensor, sensor) != 0 || strcmp(r.metric, metric) != 0) continue;
+        memcpy(op, r.op, sizeof(r.op));
+        threshold = r.threshold;
+        return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 bool AlertEngine::_evalOp(float val, const char* op, float threshold) const {
     if (strcmp(op, ">")  == 0) return val >  threshold;
     if (strcmp(op, "<")  == 0) return val <  threshold;

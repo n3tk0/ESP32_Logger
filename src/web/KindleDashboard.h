@@ -207,6 +207,15 @@ class AsyncWebServerRequest;
 /// the places or the reader's settings (the chart's lines) change.
 void kindleTrackTrends(bool load = false);
 
+/// Keeps the reading if one of the dashboard's places shows it. ProcessingTask
+/// calls it for every live one, so a place outlasts the web ring.
+struct SensorReading;
+void kindleNoteReading(const SensorReading& r);
+
+/// False while the places on the card could not be read and kdSlots() holds
+/// the built-in ones in their stead: nothing may be saved over them then.
+bool kindleSlotsReady();
+
 /// Registers GET /kindle and GET /kindle/probe on `server`.
 void registerKindleDashboard(AsyncWebServer& server);
 

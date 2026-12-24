@@ -213,6 +213,15 @@ SHOWN = {
     "dew_point": "DEW", "aqi": "AQI", "pm25": "PM2.5", "co2": "CO2",
 }
 
+# GET /api/latest, for the preview's figures. The pressure has none on purpose.
+LATEST = {"ok": True, "ts": 1000, "items": [
+    {"id": "balcony", "type": "bme280", "metric": "temperature", "value": -7.25,
+     "unit": "C", "ts": 1000, "q": 1},
+    {"id": "balcony", "type": "sds011", "metric": "pm25", "value": 33.4,
+     "unit": "ug/m3", "ts": 1000, "q": 1},
+]}
+SLOTS_BUSY = {"left": 0}
+
 KINDLE_SLOTS = {
     "zones": {
         "hero": {"sensor": "balcony", "metric": "temperature", "label": "НАВЪН",
@@ -888,7 +897,16 @@ class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/kindle/slots":
+            # The first seconds after a start: not read off the flash yet.
+            if SLOTS_BUSY["left"] > 0:
+                SLOTS_BUSY["left"] -= 1
+                return self._json({"ok": False, "error": "places not read yet"}, 503)
             return self._json(KINDLE_SLOTS)
+        if path == "/__mock/slots_busy":
+            SLOTS_BUSY["left"] = 1
+            return self._json({"ok": True})
+        if path == "/api/latest":
+            return self._json(LATEST)
         if path == "/api/sensors":
             return self._json(SENSORS)
         if path == "/api/espnow/status":

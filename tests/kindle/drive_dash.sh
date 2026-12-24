@@ -161,6 +161,7 @@ printf 'get %s\n' "$*" >> "$LIPC_LOG"
 # can tell "the panel did not ask" from "the panel asked and got nothing".
 case "$*" in
     *battLevel*) echo "${FAKE_BATT:-62}"; exit 0 ;;
+    *isCharging*) echo "${FAKE_CHARGING:-0}"; exit 0 ;;
     # The network's name, only when it is asked for by that name.
     *currentEssid*) [ -n "${FAKE_ESSID:-}" ] && echo "$FAKE_ESSID"; exit 0 ;;
 esac
@@ -395,6 +396,8 @@ cp "$FIXTURE" "$DASH_TMP/data.txt"
 # where an inherited DASH_LIB_ONLY would stop it before it draws.
 DASH_LIB_ONLY=1
 DASH_DIR="$KDIR"
+# No second try four seconds later, except where that is what is tested.
+export DASH_RETRY_S=0
 . "$KDIR/update_dash.sh"
 
 # Named here so the next shell to lose it says so, rather than failing
@@ -1401,7 +1404,7 @@ check "$?" "the wall page with four outdoor places: 2 x 2 on the left, the indoo
   # A tendency arrow goes after it with air between: the caption's estimate
   # and 15 % more, and half the caption's size. The arrow's first stroke
   # starts there.
-  ladv=5550; eval "Z_${first}_ARROW='↘'; Z_${first}_LADVW=$ladv"
+  ladv=6500; eval "Z_${first}_ARROW='↘'; Z_${first}_LADVW=$ladv"
   reset_log
   draw_zones >/dev/null 2>&1
   ax=$(( COL_L_X + GRID_LAB_SZ * ladv * 115 / 100000 + GRID_LAB_SZ / 2 ))
@@ -3230,14 +3233,163 @@ check "$?" "a face changed on the collector is picked up at once, and redraws th
 check "$?" "one failed fetch is a hiccup; several in a row make the page stale"
 
 ( reset_log
-  load_data
+  load_data; unset LBL_LOST; LANG=bg
   DATA_FRESH=0 EVER_FRESH=1 FAILS=3 LAST_OK="09:12" \
       redraw_sensors "12:35" 0
-  # The readings zone carries the reason, and says when it last worked.
-  grep -q -- "--	.*09:12" "$FBINK_LOG" || exit 1
-  grep -q -- "--	-2.4" "$FBINK_LOG" && exit 2
+  # White on a black plate, and the readings under it in the one grey pen.
+  grep -q -- "-h	.*--	Няма връзка от 09:12" "$FBINK_LOG" || exit 1
+  grep -q -- "-C	GRAY8	.*--	$Z_HERO_VALUE	" "$FBINK_LOG" || exit 2
+  # Nothing else on the page is black but the clock.
+  grep -- "-C	BLACK	" "$FBINK_LOG" | grep -v -- "-h	" | grep -v -- "--	12:35" && exit 3
+  # The day's range and the age are gone; the address is in their place.
+  grep -q -- "--	$Z_SUB	" "$FBINK_LOG" && exit 4
+  grep -q -- "--	${HOST#http://}" "$FBINK_LOG" || exit 5
+  # And the pen is put down again.
+  [ -z "$DIM" ] && [ "$OFFLINE_SHOWN" = "1" ] || exit 6
+  reset_log; DATA_FRESH=1; redraw_sensors "12:36" 0
+  grep -q -- "GRAY8" "$FBINK_LOG" && exit 7
+  [ "$OFFLINE_SHOWN" = "0" ] || exit 8
   exit 0 )
-check "$?" "a stale readings zone draws the reason and the time it last worked"
+check "$?" "stale readings are drawn in grey under the time they are from"
+
+( load_data; reset_log; LBL_LOST="Няма връзка от"
+  DATA_FRESH=0 EVER_FRESH=1 FAILS=3 LAST_OK="09:12"; LAST_DAY="01.01"
+  [ "$(date '+%d.%m')" = "01.01" ] && LAST_DAY="02.01"
+  redraw_all "12:35" 0
+  grep -q -- "--	Няма връзка от $LAST_DAY 09:12" "$FBINK_LOG" || exit 1
+  # One refresh of the whole page, the chart and the forecast on it too.
+  [ "$(grep -c -- '-s' "$FBINK_LOG")" = "1" ] || exit 2
+  grep -q -- "--	$FC_SUMMARY" "$FBINK_LOG" || exit 3
+  unset LBL_LOST; LANG=en LAST_OK=""; reset_log; redraw_all "12:35" 0
+  grep -q -- "--	No link to the collector" "$FBINK_LOG" || exit 4
+  exit 0 )
+check "$?" "an outage from another day says the day, and one of unknown age says no time"
+
+# The main loop draws the whole page once the collector is back.
+( body=$(sed -n '/^while true; do/,/^done$/p' "$KDIR/update_dash.sh")
+  printf '%s' "$body" | grep -q '"${OFFLINE_SHOWN:-0}" = "1" \] && ! data_stale' || exit 1
+  printf '%s' "$body" | grep -q '^    day_tiers$' || exit 2
+  exit 0 )
+check "$?" "and the page is drawn whole when the collector answers again"
+
+# ── An alert that is firing ─────────────────────────────────────────────────
+( printf 'ALERTS="НАВЪН > 30 hero> 30"\nCH_ALERT="НАВЪН > 30"\nCH_ALERTW=5000\n' > "$DASH_TMP/al.txt"
+  load_kv "$DASH_TMP/al.txt" PAYLOAD
+  [ "$ALERTS" = "НАВЪН > 30 hero> 30" ] || exit 1
+  EVER_FRESH=1 DATA_FRESH=1 FAILS=0
+  reset_log; redraw_all "12:35" 0
+  grep -q -- "-h	.*--	НАВЪН > 30" "$FBINK_LOG" || exit 2
+  [ "$ALERTS_WAS" = "$ALERTS" ] || exit 3
+  # From before an outage it says nothing of now.
+  DATA_FRESH=0 FAILS=3 LAST_OK="09:12"; reset_log; redraw_all "12:36" 0
+  grep -q -- "--	НАВЪН > 30" "$FBINK_LOG" && exit 4
+  # And a payload without it takes it away.
+  zones_forget; [ -z "${ALERTS:-}${CH_ALERT:-}" ] || exit 5
+  exit 0 )
+check "$?" "an alert on what the chart draws stands on a black plate by its heading"
+( body=$(sed -n '/^while true; do/,/^done$/p' "$KDIR/update_dash.sh")
+  printf '%s' "$body" | grep -q '"${ALERTS:-}" != "$ALERTS_WAS"' || exit 1
+  # Back from an outage with other alerts: one chart, not two.
+  printf '%s' "$body" | grep -A3 '! data_stale; then' | grep -q 'ALERTS_WAS=' || exit 2
+  exit 0 )
+check "$?" "  and the page is drawn whole when one begins or ends"
+
+# ── The date without the collector ───────────────────────────────────────────
+day_at() {
+    # $1="dd mm yyyy u" -> a date(1) that says so
+    eval "date() { case \"\$1\" in '+%d.%m') echo '$(echo "$1" | awk '{print $1"."$2}')' ;;
+        '+%d %m %Y %u') echo '$1' ;; '+%u') echo '${1##* }' ;; *) command date \"\$@\" ;; esac; }"
+}
+( data_stale() { return 0; }
+  LANG=bg; WK_FC=0; WK_TODAY=3; LAST_DAY="24.12"; LOCAL_DAY=""; DATE="24 декември"
+  day_at "02 01 2027 6"; day_local
+  [ "$WK_TODAY" = "5" ] && [ -z "$DATE" ] || exit 1
+  got="$WK0_DAY $WK3_DAY $WK4_DAY $WK5_DAY $WK6_DAY $WK_MON_MONTH $WK_SUN_MONTH $WK4_DAYW"
+  [ "$got" = "28 31 1 2 3 ДЕКЕМВРИ ЯНУАРИ 500" ] || { echo "got [$got]" >&2; exit 2; }
+  # The leap February, and a week inside one month.
+  LOCAL_DAY=""; LANG=en; day_at "01 03 2028 3"; day_local
+  got="$WK0_DAY $WK1_DAY $WK2_DAY $WK_MON_MONTH $WK_SUN_MONTH"
+  [ "$got" = "28 29 1 FEBRUARY MARCH" ] || { echo "got [$got]" >&2; exit 3; }
+  LOCAL_DAY=""; day_at "09 08 2027 1"; day_local
+  got="$WK0_DAY $WK6_DAY $WK_MON_MONTH$WK_SUN_MONTH $WK_TODAY"
+  [ "$got" = "9 15 AUGUST 0" ] || { echo "got [$got]" >&2; exit 4; }
+  # The forecast's strip frames the cell that has become today.
+  LOCAL_DAY=""; WK_FC=1 WF_NOW=-1 WK_TODAY=3 DATA_WDAY=3; epoch_now; DATA_EPOCH=$(( EPOCH - 172800 ))
+  day_at "26 12 2026 6"; day_local
+  [ "$WF_NOW" = "1" ] || { echo "frame [$WF_NOW]" >&2; exit 5; }
+  # ...every day of it, though WK_TODAY moves along; the seventh is the last.
+  day_at "27 12 2026 7"; day_local; [ "$WF_NOW" = "2" ] || { echo "day 3 [$WF_NOW]" >&2; exit 8; }
+  day_at "31 12 2026 4"; DATA_EPOCH=$(( EPOCH - 590000 )); day_local
+  [ "$WF_NOW" = "6" ] || { echo "day 7 [$WF_NOW]" >&2; exit 9; }
+  day_at "01 01 2027 5"; DATA_EPOCH=$(( EPOCH - 650000 )); day_local; [ "$WF_NOW" = "-1" ] || exit 10
+  load_data; [ "$DATA_WDAY" = "$WK_TODAY" ] || exit 11
+  # The same day, and a page that is not stale: nothing is touched.
+  LOCAL_DAY=""; WK_TODAY=3; day_at "24 12 2026 4"; day_local; [ "$WK_TODAY" = "3" ] || exit 6
+  data_stale() { return 1; }; day_at "25 12 2026 5"; day_local; [ "$WK_TODAY" = "3" ] || exit 7
+  exit 0 )
+check "$?" "through an outage the calendar goes by the reader's own date"
+
+( WK_TODAY=3 DAY_WAS="" DAY_TRIES=0
+  day_at "24 12 2026 4"; TIERS="clock"; day_tiers; [ "$TIERS" = "clock" ] || exit 1
+  day_at "25 12 2026 5"; TIERS="clock"; day_tiers
+  [ "$TIERS" = "sensors clock forecast" ] || { echo "got [$TIERS]" >&2; exit 2; }
+  # Still yesterday's payload: twice more, and then the tiers are left alone.
+  for i in 1 2; do TIERS="clock"; day_tiers; [ "$TIERS" = "sensors clock forecast" ] || exit 3; done
+  TIERS="clock"; day_tiers; [ "$TIERS" = "clock" ] || exit 4
+  # The new date arrives with the first: once is enough.
+  day_at "26 12 2026 6"; TIERS="clock"; day_tiers; WK_TODAY=5
+  TIERS="clock"; day_tiers; [ "$TIERS" = "clock" ] || exit 5
+  exit 0 )
+check "$?" "a new day is fetched the minute it starts"
+
+( LANG=bg; FC_AGE="8 мин" FC_AGE_MIN=8; epoch_now
+  DATA_EPOCH=$EPOCH; fc_age; [ "$FC_AGE" = "8 мин" ] || exit 1
+  DATA_EPOCH=$(( EPOCH - 600 )); fc_age; [ "$FC_AGE" = "18 мин" ] || exit 2
+  DATA_EPOCH=$(( EPOCH - 7200 )); fc_age; [ "$FC_AGE" = "2 ч" ] || exit 3
+  LANG=en DATA_EPOCH=$(( EPOCH - 259200 )); fc_age; [ "$FC_AGE" = "3 days" ] || exit 4
+  FC_AGE="x" DATA_EPOCH=0; fc_age; [ "$FC_AGE" = "x" ] || exit 5
+  exit 0 )
+check "$?" "the forecast's age goes on counting between fetches"
+
+# A collector out of heap says 503 and is ready seconds later.
+( slept=""; sleep() { slept="$slept $1"; }
+  DASH_RETRY_S=4 FAILS=0; wget() { return 1; }
+  fetch_data && exit 1
+  [ "$slept" = " 4" ] && [ "$FAILS" = "1" ] || { echo "[$slept] $FAILS" >&2; exit 2; }
+  fetch_data && exit 3
+  [ "$slept" = " 4" ] && [ "$FAILS" = "2" ] || exit 4
+  # It answers the second time: not a failure at all.
+  FAILS=0; n=0
+  wget() { n=$((n + 1)); [ "$n" -gt 1 ] && cp "$FIXTURE" "$TMP/data.new"; }
+  fetch_data || exit 5
+  [ "$FAILS" = "0" ] || exit 6
+  exit 0 )
+check "$?" "a fetch is tried once more before it counts as failed, and only while things work"
+
+# A long caption comes with a smaller size of its own, on the row's foot.
+( load_data; zones_derive
+  first=$(echo $GRID_ZONES | cut -d' ' -f1); eval "lab=\$Z_${first}_LABEL"
+  reset_log; draw_zones
+  grep -q -- "px=$(px_of "$GRID_LAB_SZ"),.*--	$lab	" "$FBINK_LOG" || exit 1
+  eval "Z_${first}_LABSZ=$(( GRID_LAB_SZ - 3 ))"
+  reset_log; draw_zones
+  grep -q -- "px=$(px_of $(( GRID_LAB_SZ - 3 ))),.*--	$lab	" "$FBINK_LOG" || exit 2
+  # Never larger than the grid's, and never code.
+  eval "Z_${first}_LABSZ=99"; cap_size "$first"; [ "$CAP_SZ" = "$GRID_LAB_SZ" ] || exit 3
+  eval "Z_${first}_LABSZ='1;x'"; cap_size "$first"; [ "$CAP_SZ" = "$GRID_LAB_SZ" ] || exit 4
+  exit 0 )
+check "$?" "a caption is drawn at the size the collector fitted it to"
+
+# On a black plate the caption goes on after the value, whose box is taller.
+( load_data
+  first=$(echo $GRID_ZONES | cut -d' ' -f1)
+  eval "lab=\$Z_${first}_LABEL; val=\$Z_${first}_VALUE; Z_${first}_INV=1"
+  reset_log; draw_zones
+  l=$(grep -n -- "--	$lab	" "$FBINK_LOG" | head -1 | cut -d: -f1)
+  v=$(grep -n -- "--	$val	" "$FBINK_LOG" | head -1 | cut -d: -f1)
+  [ "$l" -gt "$v" ] || exit 1
+  exit 0 )
+check "$?" "a black plate's caption is not cut by the value's box"
 
 # ── The last page, kept where a reboot cannot take it ────────────────────────
 ( CACHE="$WORK/last.txt"
@@ -3316,6 +3468,28 @@ check "$?" "a cache from another day carries the day, not just the time"
   [ "$got" = "62% · asleep" ] || { echo "got [$got]" >&2; exit 1; }
   exit 0 )
 check "$?" "the footer carries the reader's own battery and the mode it is in"
+
+( load_data; LANG=bg; POWER=awake STATUS=1 MODE_LBL="$MODE_LBL_STD"
+  export FAKE_BATT=87 FAKE_CHARGING=1
+  reset_log; draw_status
+  grep -q -- "--	87% · зарежда	" "$FBINK_LOG" || exit 1
+  FAKE_BATT=12; reset_log; draw_status
+  grep -q -- "--	12% · зарежда	" "$FBINK_LOG" || exit 2
+  FAKE_CHARGING=0; reset_log; draw_status
+  grep -q -- "-h	.*--	Батерия 12%	" "$FBINK_LOG" || exit 3
+  FAKE_BATT=20; reset_log; draw_status
+  grep -q -- "--	20% · буден	" "$FBINK_LOG" || exit 4
+  exit 0 )
+check "$?" "the footer says it is charging, and asks for a charger under 20 percent"
+
+# The script's own words follow the collector's language; a reader's do not.
+( LANG=bg; menu_open main
+  [ "$MENU_LBLS" = "Обнови|Събуди/Приспи|Прогноза|Още|Изход" ] || { echo "[$MENU_LBLS]" >&2; exit 1; }
+  menu_open sure; [ "$MENU_LBLS" = "Докосни пак за изход" ] || exit 2
+  MENU_LBL="A|B|C|D|E"; menu_open main; [ "$MENU_LBLS" = "A|B|C|D|E" ] || exit 3
+  LANG=en MENU_LBL="$MENU_LBL_STD"; menu_open main; [ "$MENU_LBLS" = "$MENU_LBL_STD" ] || exit 4
+  exit 0 )
+check "$?" "the menu is in the collector's language unless the reader worded it"
 
 # AND THE WAKE WINDOW ONLY CHANGES ONE OF THEM. It is what holds the machine
 # UP, and it holds nothing else: under POWER=wifi the radio is still cut

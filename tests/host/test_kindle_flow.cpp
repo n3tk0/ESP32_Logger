@@ -898,6 +898,33 @@ static void test_wall_panel_keys() {
         for (int j = i + 1; j < n; j++) CHECK(strcmp(kv[i].key, kv[j].key) != 0);
 }
 
+// A tie between two ways of breaking the grid goes to the one with even rows;
+// and the line under the headline keeps a size that can be read.
+static void test_ties_and_floors() {
+    int even = 0;
+    for (int bot = 200; bot <= 420; bot += 4) {
+        KdFlowIn in = defaultPage();
+        in.nGrid = 4;
+        for (int i = 0; i < 4; i++) in.gridAdv[i] = 1700;
+        KdFlow f = kdFlowCompute(in);
+        kdFlowGrid(in, 150, bot, f);
+        int sum = 0;
+        for (int r = 0; r < f.gridNRows; r++) sum += f.gridRows[r];
+        CHECK_EQ(sum, 4);
+        CHECK(!(f.gridNRows == 3));      // 2+1+1 is never better than 2+2 here
+        if (f.gridNRows == 2 && f.gridRows[0] == 2 && f.gridRows[1] == 2) even++;
+    }
+    CHECK(even > 0);
+    for (int land = 0; land <= 1; land++)
+        for (int n = 0; n <= 6; n++) {
+            KdFlowIn in = defaultPage();
+            in.land = land != 0;
+            in.nGrid = (uint8_t)n;
+            for (int i = 0; i < n; i++) in.gridAdv[i] = (uint16_t)advPress();
+            CHECK(kdFlowCompute(in).subSz >= KDF_SUB_MIN);
+        }
+}
+
 int main() {
     RUN(test_worst_advance_is_the_widest_it_gets);
     RUN(test_the_ordinary_page_keeps_its_sections);
@@ -918,5 +945,6 @@ int main() {
     RUN(test_wall_page);
     RUN(test_wall_grid_by_count);
     RUN(test_wall_panel_keys);
+    RUN(test_ties_and_floors);
     return SUMMARY();
 }

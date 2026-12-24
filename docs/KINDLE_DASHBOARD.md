@@ -252,11 +252,16 @@ It is still built for the old one, because doing so costs nothing and the
 alternative is a page whose correctness depends on the reader's firmware
 version. So the page:
 
-- is rendered server-side and ships **zero JavaScript**;
+- is rendered server-side and needs **no JavaScript** to be read;
 - lays out with tables and blocks, because those work on both;
 - draws the trend chart as **inline SVG path data** — no canvas, no charting
   library, nothing to execute;
-- refreshes with `<meta http-equiv="refresh">`, not a script.
+- reloads itself with fifteen lines of ES3, and with
+  `<meta http-equiv="refresh">` where scripts are off. A meta refresh that finds
+  the collector down leaves the reader on the browser's own error page, which
+  never reloads: the panel stays dead after the collector is back. The script
+  asks `/kindle/up` first, stays on the page it has while nothing answers, and
+  from the second miss says so on a strip and fades the readings.
 
 None of that is a sacrifice on this medium. A panel that repaints in full or
 not at all has no use for a script that updates part of itself.
@@ -363,7 +368,7 @@ eleven, always in the same spot at the same size:
 ```
 
 Each place names a sensor, a metric, an optional caption, how many decimals,
-switches — bold, show the unit, show the age when stale, show the pressure
+switches — bold, show the unit, always show the age, show the pressure
 tendency, **extra bold** (the bold face drawn twice a hair apart on the panel,
 weight 900 in the browser; on a black plate the panel draws it once, since a
 second white pass only smears into the black), **inverted colours** (white on
@@ -376,6 +381,26 @@ which is what the page's palette already is. Set under Settings → E-ink dashbo
 migration. `src/web/KindleSlots.h` is the model and has no Arduino in it, which
 is what lets `tests/host/test_kindle_slots.cpp` exercise the defaults, the
 captions and the closing-up on the build host.
+
+**A reading that stops coming keeps its place.** Each place holds the last value
+it was given (`src/web/KindleLast.h`), not whatever is still in the web ring: the
+ring is about two and a half minutes long on a C3, so a sensor on a five-minute
+interval used to be off the page more than half the time. From
+`KINDLE_OLD_SEC` (30 min) the age follows the caption, and from
+`KINDLE_GONE_SEC` (3 h) a dash is drawn for the number. `/api/kindle/slots`
+answers 503 until the stored places have been read, so that an editor opened
+too early cannot save the built-in ones over them.
+
+**An alert that is firing is on the page too**, wherever the reading it is about
+is. Its place turns white on black and its caption says the rule's limit
+(`PM2.5 > 25`); the headline and the value beside it, which have no caption, say
+it in the group's heading. When it is what the chart draws, a black plate stands
+by the chart's heading and a dashed rule crosses the plot at the limit, if that is
+on the scale. Snoozed and switched-off rules say nothing, nor does a rule whose
+sensor has gone quiet (`AlertEngine::firingRule()`, `kdAlertFor()`). There is
+nothing to set: the rules are the ones on the Alerts page. The panel learns of an
+alert with its next data fetch (`DATA_EVERY`, 5 min) and then redraws the whole
+page once (`ALERTS`).
 
 **An empty place is skipped and the ones after it close up.** That is the BMP280
 case and the reason any of this exists: no humidity reading, no humidity in the
@@ -524,10 +549,10 @@ by firmware — if Bulgarian shows boxes, that is the font, not the encoding.
 
 **On the panel, the language needs nothing at all.** Every string the FBInk
 renderer draws arrives in `/kindle/data`, so it follows the collector's setting
-on the next fetch. The single exception is the "cannot reach the collector"
-message, which is drawn precisely when the collector cannot be asked: it uses
-the wording the last successful fetch left behind, and falls back to English
-before first contact — on a panel where nobody has set a language yet.
+on the next fetch. What the reader has to say by itself — the tap menu, the
+status line, that there is no connection — goes by the `LANG` the last payload
+carried, and is English before first contact, on a panel where nobody has set a
+language yet. `settings.sh`, which runs from KUAL, stays in English.
 
 ### The greys
 
@@ -2241,18 +2266,21 @@ week — appeared nowhere at all, on a page whose entire power section exists to
 make it last.
 
 The right-hand end of the footer (`STAT_X` in the layout, `STATUS=0` to turn it
-off) carries three things:
+off) carries two things:
 
 - how full this Kindle is, from `lipc-get-prop com.lab126.powerd battLevel`,
-  asked on the tier that draws the footer and nowhere else;
+  asked on the tier that draws the footer and nowhere else. Below 20 % and not
+  charging it is the only thing there, larger, on a black plate;
 - **which mode it is actually in**, not the one `POWER` names: a panel in
   `POWER=suspend` that is inside its wake window is awake, and that is the one
   thing somebody standing in front of it wants confirmed before they start
   tapping. Only that mode: the window is what holds the machine up and it holds
   nothing else, so under `POWER=wifi` the radio is still cut between fetches
   while it is open and the footer goes on saying so. `MODE_LBL` carries the
-  three words, so they can be set in any language;
-- in brackets, when the collector has stopped answering, the time it last did.
+  three words, so they can be set in any language. On the charger the word is
+  *charging*.
+
+When the collector was last heard from is on the strip over the readings.
 
 Left-aligned at `STAT_X`, like everything else here: FBInk will not say how
 wide it drew a string, so there is no right edge to align to.
@@ -2267,9 +2295,11 @@ unchanged, every `DATA_EVERY` minutes for as long as the collector stayed down.
 The only thing on the panel that could have said otherwise was the age inside
 `Z_SUB` — which is part of the payload and was frozen with it. A dead collector
 and a calm afternoon looked identical. `data_stale()` decides now, and a stale
-readings zone draws the offline notice with the time of the last good fetch in
-it. **One failed fetch is not a verdict**: `STALE_AFTER` (2) consecutive
-failures are, because a single wifi hiccup should not make the page flinch when
+readings zone is drawn in one grey pen (`DIM`) under a black strip with the time
+of the last good fetch (`stale_banner()`). It used to give the readings up for a
+notice; an hour-old room temperature is worth more than a sentence about WiFi,
+as long as nobody can take it for the present one. **One failed fetch is not a verdict**: `STALE_AFTER` (2) consecutive
+failures are, the first of them retried after `DASH_RETRY_S` (4 s), because a single wifi hiccup should not make the page flinch when
 the numbers are five minutes old and the next tier will almost certainly work.
 
 **`load_kv()` only ever assigns.** A place the collector stops sending — a
@@ -2315,8 +2345,8 @@ front of the time when the cache is not from today, because `17:40` under
 three-day-old readings on a page whose own clock is live reads as this
 afternoon. `cache_load()` explicitly undoes the freshness `load_data()`
 assumes — the ages in that payload were computed at the collector before the
-reader was switched off, so the readings zone carries the offline notice over
-them while the chart, forecast and week strip below are worth having whatever
+reader was switched off, so the readings are drawn as stale, in grey under
+their time, while the chart, forecast and week strip below are worth having whatever
 their age.
 
 `settings.sh` reads the same file for one thing only: `RES_W`/`RES_H`, so that

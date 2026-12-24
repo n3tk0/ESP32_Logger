@@ -49,7 +49,7 @@
 /// config.kindle sensor ids.
 bool kdSlotsLoad(fs::FS& fs, KindleZones& out,
                  const char* outdoorId, const char* indoorId,
-                 const char* path = KINDLE_SLOTS_FILE);
+                 const char* path = KINDLE_SLOTS_FILE, uint32_t waitMs = 2000);
 
 /// Write it. Clamps before writing, so a bad configuration cannot be stored and
 /// read back as if it had been checked.
@@ -57,12 +57,28 @@ bool kdSlotsSave(fs::FS& fs, const KindleZones& zones,
                  const char* path = KINDLE_SLOTS_FILE);
 
 /// What the dashboard is currently drawing. Loaded once at boot and replaced by
-/// a successful POST; the renderers read it under no lock because a torn read
-/// here costs one frame of one label, and taking a mutex on the AsyncTCP worker
-/// to protect that would cost more than it buys.
-KindleZones& kdSlots();
+/// a successful POST, on the web server's task, which is also the one every
+/// renderer runs on: they read it with no lock. Any other task asks
+/// kdSlotFor().
+const KindleZones& kdSlots();
+
+/// Replace it, whole, against kdSlotFor().
+void kdSlotsSet(const KindleZones& zones);
+
+/// Place `zone`, when it shows something of this sensor: a copy, from any task.
+bool kdSlotFor(int zone, const char* sensorId, KindleSlot& out);
 
 /// Load into kdSlots() at boot.
-void kdSlotsBegin(fs::FS& fs, const char* outdoorId, const char* indoorId);
+void kdSlotsBegin(fs::FS& fs, const char* outdoorId, const char* indoorId,
+                  uint32_t waitMs = 2000);
+
+/// The file is there and was not read — the card was busy, or there was no
+/// memory for it. kdSlots() then holds the defaults, and saving those would
+/// replace a layout nobody has seen: the editor is refused until a retry reads
+/// it (kindleSlotsReady()). A file that was read and found bad is not this.
+bool kdSlotsPending();
+
+/// Somebody has set the places up: they came from the file, or were saved.
+bool kdSlotsConfigured();
 
 #endif  // FEATURE_KINDLE_DASHBOARD

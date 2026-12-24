@@ -130,9 +130,9 @@ static inline int kdFlowMinDigits(const char* metric, const char* unit) {
     // light around 10 000 lx, would otherwise resize the page each time it
     // crossed the power of ten — and a panel repaints whole when it does.
     if (!strcmp(metric, "co2") || !strcmp(metric, "eco2") ||
-        !strcmp(metric, "tvoc")) return 4;
+        !strcmp(metric, "tvoc") || !strcmp(metric, "tvoc_est")) return 4;
     if (!strcmp(metric, "lux")) return 5;
-    if (!strcmp(metric, "aqi") || !strcmp(metric, "pm1") || !strcmp(metric, "pm25") ||
+    if (!strcmp(metric, "aqi") || !strcmp(metric, "iaq") || !strcmp(metric, "pm1") || !strcmp(metric, "pm25") ||
         !strcmp(metric, "pm4") || !strcmp(metric, "pm10") ||
         !strcmp(metric, "battery_days")) return 3;
     if (!strcmp(metric, "rain") || !strcmp(metric, "rain_rate") ||
@@ -292,6 +292,7 @@ static const int KDF_GROW_BIG    = 1090;  ///< the value beside it: 52 -> 57
 /// at 52 the headline gives up about five pixels for it ("21.7°" 76 -> 71).
 static const int KDF_BIG_SZ      = 52;
 static const int KDF_GROW_SUB    = 1120;  ///< the line under it: 17 -> 19
+static const int KDF_SUB_MIN     = 14;    ///< ...and its least, the captions' size
 
 // ---------------------------------------------------------------------------
 // The layout
@@ -447,7 +448,9 @@ static inline void kdFlowType(int g, KdFlow& f) {
     f.bigSz   = (uint8_t)kdfScale(KDF_BIG_SZ, kdfMin(g, KDF_GROW_BIG));
     f.headGap = (uint8_t)kdfScale(8, g);
     f.slashW  = (uint8_t)kdfScale(22, g);
-    f.subSz   = (uint8_t)kdfScale(17, kdfMin(g, KDF_GROW_SUB));
+    // Never under the captions: at the landscape page's smallest growth it came
+    // out at 10 px, the one line on the panel nobody could read.
+    f.subSz   = (uint8_t)kdfMax(KDF_SUB_MIN, kdfScale(17, kdfMin(g, KDF_GROW_SUB)));
 }
 
 /// The clock at a growth of `gc` thousandths.
@@ -536,6 +539,7 @@ static inline void kdFlowGrid(const KdFlowIn& in, int gridTop, int bot, KdFlow& 
                     v = kdfMin(v, cellW * 1000 / adv);
                 }
             }
+            const int vw = v;
             v = kdfMin(v, cap);
             if (r == rMin && !only) {
                 // The ordinary page's sizes — three across at 27, fewer at 34 —
@@ -545,9 +549,14 @@ static inline void kdFlowGrid(const KdFlowIn& in, int gridTop, int bot, KdFlow& 
                 // would shrink a page that was known to fit.
                 const int floorV = (rows[0] >= 3) ? 27 : 34;
                 const int vh = pitch - f.labSz - 4 - KDF_GRID_GAP;
-                v = kdfMax(v, kdfMin(floorV, vh));
+                // ...and no further past the estimate than it is known to be
+                // out by: a pressure with its tendency arrow is wider than
+                // anything that was measured, and ran into the next cell.
+                v = kdfMax(v, kdfMin(kdfMin(floorV, vh), vw * 112 / 100));
             }
-            if (v >= best) { best = v; bestR = r; }
+            // At one size the rows of equal length win, side by side before one
+            // under the other: 2 + 2, not 2 + 1 + 1.
+            if (v > best || (v == best && n % r == 0 && (r < n || n <= 3))) { best = v; bestR = r; }
         }
         f.gridNRows = (uint8_t)bestR;
         kdFlowSplit(n, bestR, f.gridRows);
