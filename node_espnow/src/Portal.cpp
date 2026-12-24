@@ -60,6 +60,9 @@ bool portalRequested(bool coldStart) {
     return false;
 }
 
+/// Latest request made by the page; captive-portal probes do not count.
+static uint32_t s_lastUseMs = 0;
+
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
@@ -79,6 +82,7 @@ static void handleRoot() {
 }
 
 static void handleConfigGet() {
+    s_lastUseMs = millis();
     JsonDocument doc;
     // No secrets (an ESP-NOW node has only the key), and the key itself only
     // as "lmk": "" + "lmk_set" — principle 5.
@@ -96,6 +100,7 @@ static void refuse(int code, const char* field, const char* reason) {
 }
 
 static void handleConfigPost() {
+    s_lastUseMs = millis();
     if (s_restartAt) return refuse(409, "", "already saved; restarting");
 
     JsonDocument in;
@@ -136,6 +141,7 @@ static void handleConfigPost() {
 /// polls: a C3 scan is a couple of seconds, and holding the one web-server
 /// thread for it would stall the phone's own connection to the AP.
 static void handleScan() {
+    s_lastUseMs = millis();
     JsonDocument doc;
     const int n = WiFi.scanComplete();
     if (n == WIFI_SCAN_RUNNING) {
@@ -164,6 +170,7 @@ static void handleScan() {
 }
 
 static void handleStatus() {
+    s_lastUseMs = millis();
     JsonDocument doc;
     doc["uptime_s"]  = millis() / 1000;
     doc["rssi"]      = nullptr;              // not associated to anything
@@ -225,6 +232,7 @@ static void upFail(int code, const char* error, const char* detail) {
 }
 
 static void handleUpdateUpload() {
+    s_lastUseMs = millis();
     HTTPUpload& u = s_http.upload();
     switch (u.status) {
         case UPLOAD_FILE_START: {
@@ -351,22 +359,22 @@ void portalRun(NodeConfig& cfg, const NodeLink& link, float (*battV)()) {
     s_http.onNotFound(handleNotFound);
     s_http.begin();
 
-    uint32_t start = millis();
+    const uint32_t start = millis();
+    s_lastUseMs = start;
     for (;;) {
         s_dns.processNextRequest();
         s_http.handleClient();
 
         if (s_restartAt && (int32_t)(millis() - s_restartAt) >= 0) break;
 
-        // THE CLOCK STOPS WHILE SOMEBODY IS CONNECTED, and restarts from zero
-        // when they leave: a station on the AP is a person mid-setup, and
-        // joining, dismissing the phone's "no internet" prompt and walking
-        // through six steps can take longer than five minutes. The timeout is
-        // for the node nobody came to — on a battery, an AP left up is a cell
-        // emptied in a day.
-        if (WiFi.softAPgetStationNum() > 0) start = millis();
-        if (millis() - start > PORTAL_TIMEOUT_MS) {
-            Serial.println("[portal] nobody came; restarting");
+        // THE WINDOW IS HELD BY THE PAGE BEING USED, not by a phone being
+        // associated: one that once joined this network joins it again from a
+        // pocket, and on a battery an AP left up is a cell emptied in a day.
+        // The page asks for /api/status and /api/scan while it is open. The
+        // ceiling is for a tab left open.
+        const uint32_t now = millis();
+        if (now - s_lastUseMs > PORTAL_TIMEOUT_MS || now - start > PORTAL_MAX_MS) {
+            Serial.println("[portal] nobody is using it; restarting");
             break;
         }
         delay(2);

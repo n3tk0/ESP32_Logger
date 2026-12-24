@@ -34,6 +34,7 @@ static volatile bool s_haveAck     = false;
 static volatile bool s_haveWelcome = false;
 
 static uint16_t s_wantSeq = 0;   ///< the sequence number we are waiting on
+static uint8_t  s_wantFrom[6];   ///< and the collector it must come from
 
 /// A CFG is accepted only while linkExchangeCfg() is waiting for one, only
 /// from the collector's MAC and only for our node id. It is the one frame
@@ -94,6 +95,10 @@ static void onRecv(const uint8_t* mac, const uint8_t* data, int len) {
         // air delivered late — must not end this wake's window early and must
         // not set the clock from an older reading.
         if (a.ackSeq != s_wantSeq) return;
+        // And only the collector's. An ACK can be sent in the clear by
+        // anything on the channel, and this one says "delivered, forget those
+        // readings", sets the clock and the channel.
+        if (memcmp(mac, s_wantFrom, 6) != 0) return;
         memcpy(&s_ack, &a, sizeof(a));
         s_haveAck = true;
         xSemaphoreGive(s_replySem);
@@ -185,8 +190,17 @@ bool linkBegin(const NodeLink& link) {
     if (link.channel)
         esp_wifi_set_channel(link.channel, WIFI_SECOND_CHAN_NONE);
 
-    if (esp_now_init() != ESP_OK) return false;
-    if (esp_now_set_pmk((const uint8_t*)ESPNOW_PMK) != ESP_OK) return false;
+    // Switched off again on failure: a mains node tries at every report, and a
+    // half-started radio made the next esp_now_init() fail as well.
+    if (esp_now_init() != ESP_OK) {
+        WiFi.mode(WIFI_OFF);
+        return false;
+    }
+    if (esp_now_set_pmk((const uint8_t*)ESPNOW_PMK) != ESP_OK) {
+        esp_now_deinit();
+        WiFi.mode(WIFI_OFF);
+        return false;
+    }
 
     esp_now_register_send_cb(onSent);
     esp_now_register_recv_cb(onRecv);
@@ -218,6 +232,7 @@ LinkResult linkSendData(const NodeLink& link, const uint8_t* frame, int len, uin
     s_sendOk      = false;
     s_haveAck     = false;
     s_wantSeq     = seq;
+    memcpy(s_wantFrom, link.collector, 6);
     xSemaphoreTake(s_replySem, 0);      // drain anything left from a previous call
 
     const uint32_t t0 = millis();

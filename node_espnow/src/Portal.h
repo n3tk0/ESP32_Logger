@@ -26,7 +26,8 @@
 //
 // ESP-NOW is not started while the portal runs (it is called before
 // linkBegin()), and the portal always ends in a restart: on save, 500 ms after
-// the reply; otherwise after PORTAL_TIMEOUT_MS with no station connected.
+// the reply; otherwise after PORTAL_TIMEOUT_MS without a request
+// from the page, or PORTAL_MAX_MS.
 // ============================================================================
 #pragma once
 

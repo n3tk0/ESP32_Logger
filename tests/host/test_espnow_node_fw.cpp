@@ -621,14 +621,21 @@ static void test_no_trial_decides_nothing() {
     CHECK_EQ(misses, 0);
 }
 
-static void test_three_starts_without_an_ack_roll_back_on_the_fourth() {
+static void test_too_many_starts_without_an_ack_roll_back() {
     enfwtrial::Trial t = enfwtrial::arm(0x10000, 0xAB, 3);
     CHECK(enfwtrial::armed(t));
-    CHECK(enfwtrial::onBoot(t, 0x150000) == enfwtrial::Boot::Counted);
-    CHECK(enfwtrial::onBoot(t, 0x150000) == enfwtrial::Boot::Counted);
-    CHECK(enfwtrial::onBoot(t, 0x150000) == enfwtrial::Boot::Counted);
-    CHECK_EQ(t.boots, 3);
+    for (int i = 0; i < enfwtrial::MAX_BOOTS; i++)
+        CHECK(enfwtrial::onBoot(t, 0x150000) == enfwtrial::Boot::Counted);
+    CHECK_EQ(t.boots, enfwtrial::MAX_BOOTS);
     CHECK(enfwtrial::onBoot(t, 0x150000) == enfwtrial::Boot::RollBack);
+}
+
+static void test_the_third_crash_goes_back() {
+    enfwtrial::Trial t = enfwtrial::arm(0x10000, 0xAB, 3);
+    CHECK(enfwtrial::onBoot(t, 0x150000, false) == enfwtrial::Boot::Counted);
+    CHECK(enfwtrial::onBoot(t, 0x150000, true) == enfwtrial::Boot::Counted);
+    CHECK(enfwtrial::onBoot(t, 0x150000, true) == enfwtrial::Boot::Counted);
+    CHECK(enfwtrial::onBoot(t, 0x150000, true) == enfwtrial::Boot::RollBack);
 }
 
 static void test_running_from_prev_means_the_bootloader_went_back() {
@@ -646,13 +653,13 @@ static void test_the_first_ack_confirms() {
     CHECK_EQ(misses, 0);
 }
 
-static void test_mains_mode_rolls_back_on_three_unanswered_wakes() {
+static void test_mains_mode_rolls_back_on_unanswered_wakes() {
     // One boot, then wakes from loop(): `boots` never moves past 1.
     enfwtrial::Trial t = enfwtrial::arm(0x10000, 0xAB, 3);
     CHECK(enfwtrial::onBoot(t, 0x150000) == enfwtrial::Boot::Counted);
     uint8_t misses = 0;
-    CHECK(enfwtrial::onWake(t, false, misses) == enfwtrial::Wake::Counted);
-    CHECK(enfwtrial::onWake(t, false, misses) == enfwtrial::Wake::Counted);
+    for (int i = 1; i < enfwtrial::MAX_MISSES; i++)
+        CHECK(enfwtrial::onWake(t, false, misses) == enfwtrial::Wake::Counted);
     CHECK(enfwtrial::onWake(t, false, misses) == enfwtrial::Wake::RollBack);
 }
 
@@ -680,9 +687,10 @@ int main() {
     RUN(test_a_slice_at_the_wrong_offset_is_never_written);
     RUN(test_a_flash_error_is_reported_for_that_image);
     RUN(test_no_trial_decides_nothing);
-    RUN(test_three_starts_without_an_ack_roll_back_on_the_fourth);
+    RUN(test_too_many_starts_without_an_ack_roll_back);
+    RUN(test_the_third_crash_goes_back);
     RUN(test_running_from_prev_means_the_bootloader_went_back);
     RUN(test_the_first_ack_confirms);
-    RUN(test_mains_mode_rolls_back_on_three_unanswered_wakes);
+    RUN(test_mains_mode_rolls_back_on_unanswered_wakes);
     return SUMMARY();
 }

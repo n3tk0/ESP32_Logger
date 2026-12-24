@@ -37,6 +37,7 @@
 #include <esp_ota_ops.h>
 #include <esp_sleep.h>
 #include <esp_system.h>
+#include <esp_timer.h>
 #include <math.h>
 #include <sys/time.h>
 #include <time.h>
@@ -49,6 +50,7 @@
 #include "FwTrial.h"
 #include "Link.h"
 #include "Portal.h"
+#include "PowerGuard.h"
 #include "Rescan.h"
 #include "node_common/NodeSensors.h"
 #include "node_config.h"
@@ -88,6 +90,12 @@ RTC_NOINIT_ATTR static uint32_t s_rtcMagic;
 /// not count as a power-on, so the magic alone could read an old layout as
 /// the new one.
 RTC_NOINIT_ATTR static uint32_t s_rtcImage;
+/// Crashed starts since the last completed wake (PowerGuard.h). Its own check
+/// byte: a crash resets everything else here, and must not reset this.
+RTC_NOINIT_ATTR static uint8_t  s_crashes;
+RTC_NOINIT_ATTR static uint8_t  s_crashesInv;
+RTC_NOINIT_ATTR static uint16_t s_sweeps;           ///< sweeps while unpaired
+RTC_NOINIT_ATTR static uint16_t s_wakesSinceSweep;
 RTC_NOINIT_ATTR static uint16_t s_seq;
 RTC_NOINIT_ATTR static uint8_t  s_failStreak;     ///< consecutive unanswered wakes
 RTC_NOINIT_ATTR static uint16_t s_wakesSinceScan; ///< see the rescan gate
@@ -600,8 +608,40 @@ static void sleepNow(uint16_t seconds) {
 // One wake
 // ---------------------------------------------------------------------------
 
+/// Longer than any wake that is going well: a firmware slice (20 s) after a
+/// scan and a sweep (~8 s), with room.
+static const uint64_t WAKE_DEADLINE_US = 90ULL * 1000000ULL;
+
+/// A battery wake that hangs — a radio call that never returns, a bus held
+/// low — used to stay awake at full current until the cell was flat. RTC
+/// memory is kept; the next wake starts clean and counts this as unanswered.
+static void onWakeDeadline(void*) {
+    if (s_failStreak < 255) s_failStreak++;
+    esp_sleep_enable_timer_wakeup((uint64_t)s_cfg.interval_s * 1000000ULL);
+    esp_deep_sleep_start();
+}
+
+static void armWakeDeadline() {
+    static esp_timer_handle_t t = nullptr;
+    esp_timer_create_args_t a = {};
+    a.callback = onWakeDeadline;
+    a.name     = "wake";
+    if (esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_once(t, WAKE_DEADLINE_US);
+}
+
+static void setCrashes(uint8_t n) {
+    s_crashes    = n;
+    s_crashesInv = (uint8_t)~n;
+}
+
+/// Reports in a row for which the radio would not start (mains mode: on a
+/// battery every wake is a fresh start of it).
+static const uint8_t RADIO_FAILS_MAX = 3;
+static uint8_t s_radioFails = 0;
+
 static void wake() {
     s_wakeCount++;
+    if (s_wakesSinceSweep < 0xFFFF) s_wakesSinceSweep++;
     if (s_wakesSinceScan < 0xFFFF) s_wakesSinceScan++;
 
     // Measured before the radio comes up, while the board is drawing least.
@@ -611,19 +651,38 @@ static void wake() {
     Data2Value live[EN_DATA2_MAX_VALUES];
     const uint8_t liveN = collectLive(live, vbat);
 
-    if (!linkBegin(s_link)) {
-        Serial.println("[node] radio failed to start");
+    // Unpaired for long: not every wake is worth a sweep (Rescan.h). The
+    // reading is kept either way.
+    if (s_link.nodeId == 0 && !s_mains &&
+        !enrescan::sweepDue(s_sweeps, s_wakesSinceSweep, s_cfg.interval_s)) {
         bufferLive(live, liveN);
         fwTrialAfterWake(false);
         return;
     }
 
+    if (!linkBegin(s_link)) {
+        Serial.println("[node] radio failed to start");
+        bufferLive(live, liveN);
+        fwTrialAfterWake(false);
+        if (s_mains && ++s_radioFails >= RADIO_FAILS_MAX) {
+            // RTC memory, the backlog with it, survives this.
+            Serial.println("[node] the radio stays down — restarting");
+            Serial.flush();
+            esp_restart();
+        }
+        return;
+    }
+    s_radioFails = 0;
+
     // ── Never provisioned: find a collector ─────────────────────────────────
     if (s_link.nodeId == 0) {
         Serial.println("[node] no collector known — sweeping for one");
+        if (s_sweeps < 0xFFFF) s_sweeps++;
+        s_wakesSinceSweep = 0;
         uint32_t pairedEpoch = 0;
         if (linkPair(s_link, &pairedEpoch)) {
             adoptClock(pairedEpoch);
+            s_sweeps = 0;
             saveLink();
             applyIntervalPush(s_link.intervalS);
             reportAfterPairing();
@@ -727,6 +786,11 @@ static void wake() {
 // Boot
 // ---------------------------------------------------------------------------
 
+static bool isCrash(esp_reset_reason_t why) {
+    return why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT ||
+           why == ESP_RST_WDT;
+}
+
 /// A power-on or the reset button, as opposed to a deep-sleep wake or a
 /// software restart (the portal's, or the bench build's).
 static bool isColdStart() {
@@ -757,11 +821,11 @@ void setup() {
 
     // Before anything that could crash: an image on trial that crash-loops
     // must still get as far as counting this start (FwTrial.h).
-    fwTrialBoot();
+    const esp_reset_reason_t why = esp_reset_reason();
+    fwTrialBoot(isCrash(why));
 
     // A panic or a brownout starts over too: the state that survived may be
     // what crashed it, and a kept state would crash it again on every boot.
-    const esp_reset_reason_t why = esp_reset_reason();
     const uint32_t image    = runningImageId();
     const bool     coldBoot = isColdStart() || why == ESP_RST_PANIC ||
                               why == ESP_RST_BROWNOUT || s_rtcMagic != RTC_MAGIC ||
@@ -773,6 +837,8 @@ void setup() {
         s_failStreak       = 0;
         s_wakesSinceScan   = 0xFFFF;   // scan on the first eligible failure
         s_wakeCount        = 0;
+        s_sweeps           = 0;
+        s_wakesSinceSweep  = 0;
         s_firstBootPending = true;
         s_reportDue        = true;     // §5: report on the first wake after boot
         s_fetchBackoff     = encfg::Backoff{0, 0};
@@ -804,6 +870,33 @@ void setup() {
     if (portal) portalRun(s_cfg, s_link, battVolts);
 
     s_mains = !s_cfg.sleep;
+
+    // ── Is this a moment to try at all? (PowerGuard.h) ──────────────────────
+    // After the setup page, which must open on a tired cell too, and before
+    // the sensors and the radio.
+    if (isColdStart() || (uint8_t)~s_crashesInv != s_crashes) setCrashes(0);
+    {
+        uint8_t n = s_crashes;
+        const enpower::Start how = why == ESP_RST_BROWNOUT ? enpower::Start::Brownout
+                                   : isCrash(why)          ? enpower::Start::Crash
+                                                           : enpower::Start::Normal;
+        const enpower::Verdict v = enpower::onStart(how, n, !s_mains);
+        setCrashes(n);
+        if (v != enpower::Verdict::Go) {
+            Serial.printf("[node] %s — sleeping an hour\n",
+                          v == enpower::Verdict::SleepBrownout ? "the supply collapsed"
+                                                               : "crashed again and again");
+            sleepNow(enpower::SLEEP_S);
+        }
+        const uint16_t mv = s_mains ? 0 : readBatteryMv(s_cfg.batt);
+        if (enpower::tooLow(mv, !s_mains)) {
+            Serial.printf("[node] battery at %u mV, under %u — sleeping an hour\n",
+                          (unsigned)mv, (unsigned)enpower::CUTOFF_MV);
+            sleepNow(enpower::SLEEP_S);
+        }
+    }
+    if (!s_mains) armWakeDeadline();
+
     nodeSensorsSetWait(waitConversion);   // decides per call, from s_cfg.sleep
     const int up = nodeSensorsBegin(s_cfg);
     if (coldBoot)
@@ -813,6 +906,7 @@ void setup() {
     if (s_mains) return;           // loop() takes over
 
     wake();
+    setCrashes(0);
     sleepNow(s_cfg.interval_s);
 }
 
@@ -822,7 +916,16 @@ void setup() {
 /// reports, because the node always starts the conversation.
 void loop() {
     const uint32_t t0 = millis();
+    // Something missing or fallen silent: looked for again every fifth
+    // report. On a battery every wake brings all of them up anyway.
+    static uint8_t s_missingFor = 0;
+    if (nodeSensorsUp() >= (int)s_cfg.sensor_count) s_missingFor = 0;
+    else if (++s_missingFor >= 5) {
+        s_missingFor = 0;
+        nodeSensorsBegin(s_cfg);
+    }
     wake();
+    setCrashes(0);
 
     // A config from the collector may have turned sleep back on.
     if (s_cfg.sleep) {
