@@ -7,6 +7,8 @@
 // pure logic in the same translation unit (path sanitisers, etc.).
 #include <Arduino.h>
 
+#define FILE_READ "r"
+
 namespace fs {
 
 class File {
@@ -16,6 +18,7 @@ public:
     File        openNextFile()      { return File(); }
     const char* name()        const { return ""; }
     void        close()             {}
+    size_t      size()        const { return 0; }
 };
 
 class FS {

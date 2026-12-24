@@ -105,7 +105,14 @@ class Device:
         if p == "/api/platform_config":
             return js(PLATFORM)
         if p == "/api/sensors":
-            return js(SENSORS)
+            # As old as they are said to be now, however long the run has taken.
+            late = int(time.time()) - NOW
+            d = json.loads(json.dumps(SENSORS))
+            for s in d["sensors"]:
+                s["last_read_ts"] += late
+                for v in s["last_values"].values():
+                    v["ts"] += late
+            return js(d)
         if p == "/api/latest":
             return js({"ok": True, "items": [
                 {"id": s["id"], "type": s["type"], "metric": m, "value": v["v"], "unit": "", "ts": v["ts"], "q": v.get("q", 1)}
@@ -416,10 +423,10 @@ with sync_playwright() as pw:
     dev.rules.append(dict(json.loads(json.dumps(RULE2)), id="r3", name="Other tab"))
     pg.click(row + '[data-click="alEditRule"]')
     pg.wait_for_timeout(300)
-    check(pg.input_value("#rule-name") == "Hot" and pg.input_value("#rule-sensor") == "in"
-          and pg.input_value("#rule-metric") == "temperature" and pg.input_value("#rule-value") == "30"
+    check(pg.input_value("#rule-name") == "Hot" and pg.input_value(".rc-sensor") == "in"
+          and pg.input_value(".rc-metric") == "temperature" and pg.input_value(".rc-value") == "30"
           and pg.is_checked("#rule-act-mqtt"), "the pencil opens the rule as it is")
-    pg.fill("#rule-value", "28")
+    pg.fill(".rc-value", "28")
     pg.click("#rule-save")
     pg.wait_for_timeout(500)
     sent = json.loads(dev.posts("/api/alerts")[-1][2])["rules"]
@@ -491,6 +498,121 @@ with sync_playwright() as pw:
     pg.wait_for_timeout(1200)
     check(early and not disabled(pg, "#rule-save"), "a rule cannot be saved before the sensor list is in")
     pg.close()
+
+    print("several conditions, and changes")
+    AIR = {"temperature": 14.0, "humidity": 60.0, "pressure": 1008.0, "dew_point": 6.4}
+    yard = [{"id": i, "type": t, "name": n, "enabled": True, "status": "ok", "metrics": list(AIR), "last_read_ts": NOW,
+             "last_values": {m: {"v": v, "u": "", "ts": NOW, "q": 1} for m, v in AIR.items()}, "error_count": 0}
+            for i, t, n in (("hall", "bme280", "Hall"), ("yard", "remote", "Yard"))]
+    dev = Device()
+    dev.over["/api/sensors"] = (200, {"sensors": yard})
+    dev.rules = []
+    pg, dev = opened("alerts", dev)
+    rows = lambda: pg.eval_on_selector_all(".rule-cond", """l => l.map(r => ['sensor','metric','op','value','window']
+      .map(k => r.querySelector('.rc-' + k)).filter(e => e.offsetParent).map(e => e.value))""")
+    last = lambda: json.loads(dev.posts("/api/alerts")[-1][2])["rules"]
+    pg.click('[data-click="alNewRule"] >> visible=true')
+    pg.wait_for_timeout(400)
+    check(rows() == [["", "", ">", ""]] and not pg.locator(".rc-del").first.is_visible(), "a new rule has one plain condition (%s)" % rows())
+    pg.click('[data-ready="0"]')
+    check(rows() == [["yard", "pressure", "drop", "3.6", "10800"], ["yard", "humidity", ">", "70"]],
+          "Storm coming: pressure falling and damp air, from the sensor outside (%s)" % rows())
+    pg.mouse.click(5, 400)
+    check(pg.locator("#rule-modal").count() == 1, "a click beside it does not throw a ready-made rule away")
+    pg.click('[data-ready="3"]')
+    check(rows() == [["hall", "humidity", ">", "60"], ["yard", "dew_point", "<", "10"]] and pg.input_value("#rule-duration") == "1800",
+          "Damp indoors: the room's humidity and the dew point outside (%s)" % rows())
+    pg.click('[data-ready="4"]')
+    check(rows() == [["", "", ">", "50"]] or rows()[0][0] == "", "a reading no sensor has leaves its sensor to be picked (%s)" % rows())
+    pg.click('[data-ready="1"]')
+    check(len(rows()) == 3 and not pg.locator("#rule-add").is_visible(), "Storm is here has three, and three is the most")
+    check(pg.input_value("#rule-name") == "Storm is here", "a ready-made rule brings its name")
+    check(pg.is_checked("#rule-act-kindle"), "and is set to show on the Kindle")
+    pg.locator(".rc-value").nth(2).fill("-3")
+    n = len(dev.posts("/api/alerts"))
+    pg.click("#rule-save")
+    pg.wait_for_timeout(200)
+    check(len(dev.posts("/api/alerts")) == n and pg.locator("#rule-modal").is_visible(), "a fall below zero is refused")
+    pg.locator(".rc-value").nth(2).fill("3")
+    pg.set_viewport_size({"width": 375, "height": 800})
+    pg.click("#rule-save")
+    pg.wait_for_timeout(500)
+    r = last()[0]
+    check(r["expr"] == {"sensor": "yard", "metric": "pressure", "op": "drop", "value": 1.6, "window_s": 10800, "duration_s": 0}
+          and [(c["metric"], c["op"], c["value"], c["window_s"]) for c in r["and"]]
+              == [("humidity", "rise", 10, 3600), ("temperature", "drop", 3, 3600)], "and is sent as three conditions (%s)" % r)
+    text = pg.locator(".ar-expr").inner_text()
+    check("falls by 1.6 hPa in 3 h" in text and "rises by 10 % in 1 h" in text and text.count("yard") == 1, "the rule reads as a sentence (%r)" % text)
+    check(pg.eval_on_selector("#al-rules", "e => { const c = e.closest('.card'); return e.getBoundingClientRect().bottom <= c.getBoundingClientRect().bottom + 1; }"),
+          "the card is as tall as the rules in it")
+    pg.set_viewport_size({"width": 1280, "height": 900})
+    # An untouched change of another rule, or of this one's name, keeps the rest.
+    pg.click('.alert-rule .switch')
+    pg.wait_for_timeout(400)
+    check(last()[0]["and"] == r["and"], "switching a rule off keeps its conditions")
+    pg.click('[data-click="alEditRule"]')
+    pg.wait_for_timeout(400)
+    check(len(rows()) == 3 and rows()[1] == ["yard", "humidity", "rise", "10", "3600"]
+          and not pg.locator("#rule-ready").count(), "the pencil shows all of them (%s)" % rows())
+    pg.locator(".rc-del").nth(0).click()
+    pg.locator(".rc-del").nth(0).click()
+    check(len(rows()) == 1 and pg.locator("#rule-add").is_visible(), "conditions can be taken away, down to one")
+    pg.click("#rule-add")
+    check(rows()[1][0] == "yard" and rows()[1][1] == "temperature", "a new condition starts at the same sensor")
+    pg.locator(".rc-del").nth(1).click()
+    pg.click("#rule-save")
+    pg.wait_for_timeout(400)
+    check(last()[0]["expr"]["metric"] == "temperature" and not last()[0].get("and"), "and the rule is saved with what is left")
+    pg.close()
+
+    dev = Device()
+    dev.rules = [dict(RULE, id="s", name="Storm", expr={"sensor": "yard", "metric": "pressure", "op": "drop", "value": 3.6, "window_s": 10800, "duration_s": 0},
+                      **{"and": [{"sensor": "yard", "metric": "humidity", "op": ">", "value": 70}]})]
+    dev.toasts = [{"rule_id": "s", "name": "Storm", "value": 4.2, "values": [4.2, 82], "ts": NOW}]
+    pg, dev = opened("sensors", dev, init="var si=setInterval;window.setInterval=function(f,t){return si(f,t===30000?500:t)}")
+    pg.wait_for_timeout(1500)
+    t = pg.locator("#toastContainer").inner_text()
+    check("−4.2 hPa in 3 h" in t and "82" in t, "the notice says what each condition measured (%r)" % t)
+    pg.close()
+
+    # Marking text in a field and letting go beside the dialog is not a click
+    # on the backdrop.
+    def drag(pg, a, b):
+        pg.mouse.move(*a); pg.mouse.down(); pg.mouse.move(*b, steps=5); pg.mouse.up()
+        pg.wait_for_timeout(200)
+    def middle(pg, sel):
+        r = pg.locator(sel).bounding_box()
+        return r["x"] + r["width"] / 2, r["y"] + r["height"] / 2
+    for name, go, box, field in (
+            ("rule editor", "document.querySelector('.alert-rule[data-id=r1] [data-click=alEditRule]').click()", "#rule-modal", "#rule-name"),
+            ("add sensor", "openSensorWizard()", "#sensorWizard", "#wiz-id")):
+        pg, dev = opened("alerts" if name == "rule editor" else "sensors", Device())
+        def shown():
+            return pg.locator(box).count() > 0 and pg.locator(box).is_visible()
+        def start():
+            pg.evaluate(go)
+            pg.wait_for_timeout(400)
+            if name == "add sensor":
+                pg.click("#wizNext")
+                pg.wait_for_timeout(200)
+        start()
+        at = middle(pg, field)
+        drag(pg, at, (5, at[1]))
+        check(shown(), name + ": marking text and letting go outside keeps it open")
+        drag(pg, (5, at[1]), at)
+        check(shown(), name + ": nor does a press outside that ends inside")
+        pg.mouse.click(5, at[1])
+        pg.wait_for_timeout(200)
+        check(not shown(), name + ": a click beside an untouched one closes it")
+        start()
+        pg.fill(field, "Mine")
+        pg.mouse.click(5, at[1])
+        pg.wait_for_timeout(200)
+        check(shown() and pg.input_value(field) == "Mine", name + ": but not once something is filled in")
+        pg.keyboard.press("Escape")
+        pg.wait_for_timeout(200)
+        check(not shown(), name + ": Escape still closes it")
+        pg.close()
 
     check(not errors, "no page errors (%s)" % errors[:3])
     browser.close()

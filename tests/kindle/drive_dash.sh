@@ -3294,6 +3294,39 @@ check "$?" "an alert on what the chart draws stands on a black plate by its head
   exit 0 )
 check "$?" "  and the page is drawn whole when one begins or ends"
 
+# The alert's name across the top, where the heading is and nowhere else.
+( printf 'ALERTS="Идва буря"\nALERT_MSG="Идва буря"\nALERT_SUB="-4.2 hPa за 3 ч"\n' > "$DASH_TMP/al.txt"
+  load_kv "$DASH_TMP/al.txt" PAYLOAD
+  EVER_FRESH=1 DATA_FRESH=1 FAILS=0 HEAD_W=564
+  reset_log; redraw_all "12:35" 0
+  grep -q -- "-h	.*--	Идва буря" "$FBINK_LOG" || exit 1
+  grep -q -- "-h	.*--	-4.2 hPa за 3 ч" "$FBINK_LOG" || exit 2
+  grep -q -- "--	$Z_GROUP_OUT" "$FBINK_LOG" && exit 3
+  # The readings stay as they are: their pens, the line under them.
+  grep -q "GRAY8" "$FBINK_LOG" && exit 4
+  grep -q -- "--	$Z_SUB" "$FBINK_LOG" || exit 5
+  grep -q "fc_batt" "$FBINK_LOG" && exit 6
+  # No room beside the name in half a page: the name alone.
+  HEAD_W=0; HEAD_W=""; reset_log; ALERT_MSG="Затвори прозорците"; redraw_all "12:35" 0
+  grep -q -- "--	Затвори прозорците" "$FBINK_LOG" || exit 7
+  grep -q -- "--	-4.2 hPa" "$FBINK_LOG" && exit 8
+  # Two long names in a narrow column: whole words go, and the rest fits.
+  reset_log; banner 18 270 90 "Много влажно в спалнята горе · Затвори прозорците към улицата" ""
+  grep -q -- "--	Много влажно в спалнята горе\.\.\." "$FBINK_LOG" || exit 13
+  grep -q "улицата" "$FBINK_LOG" && exit 14
+  # On a black headline it is drawn after the figures, its plate still black.
+  Z_HERO_INV=1; reset_log; redraw_all "12:35" 0
+  [ "$(grep -n -- "--	Затвори прозорците" "$FBINK_LOG" | tail -1 | cut -d: -f1)" -gt \
+    "$(grep -n -- "--	$Z_HERO_VALUE" "$FBINK_LOG" | tail -1 | cut -d: -f1)" ] || exit 9
+  grep -q -- "--	$Z_GROUP_OUT" "$FBINK_LOG" && exit 10
+  Z_HERO_INV=""
+  # An outage takes its place, and a payload without it takes it away.
+  DATA_FRESH=0 FAILS=3 LAST_OK="09:12"; reset_log; redraw_all "12:36" 0
+  grep -q -- "--	Затвори прозорците" "$FBINK_LOG" && exit 11
+  zones_forget; [ -z "${ALERT_MSG:-}${ALERT_SUB:-}" ] || exit 12
+  exit 0 )
+check "$?" "an alert with the Kindle action has its name across the top"
+
 # ── The date without the collector ───────────────────────────────────────────
 day_at() {
     # $1="dd mm yyyy u" -> a date(1) that says so
