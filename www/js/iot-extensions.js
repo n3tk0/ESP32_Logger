@@ -1314,12 +1314,22 @@
       .then(function (data) {
         _alertsAt = Date.now();
         var rc = document.getElementById("al-rules");
-        if (quiet && rc && rc.contains(document.activeElement)) {
+        var at = document.activeElement;
+        var inList = quiet && rc && rc.contains(at);
+        // A list held open or a tick being changed would be lost in a redraw.
+        // A button would not: it only has to get the focus back.
+        if (inList && at.tagName !== "BUTTON") {
           _alertsData = data;
           _alertBadges(data.rules);
           return;
         }
         _alertsShow(data);
+        if (inList) {
+          var same = [].filter.call(rc.querySelectorAll("button"), function (b) {
+            return b.dataset.click === at.dataset.click && b.dataset.args === at.dataset.args;
+          })[0];
+          if (same) same.focus({ preventScroll: true });
+        }
       })
       .catch(function (err) {
         if (quiet) return;
@@ -1788,8 +1798,9 @@
   }
 
   // A rule's reading as text: "31.2 °C" when the rule is known, else the number.
-  function _alertValueText(ruleId, value) {
-    var rule = _alertsData && _ruleById(_alertsData.rules || [], ruleId);
+  // `changed`: the rule watched another metric when this value was read.
+  function _alertValueText(ruleId, value, changed) {
+    var rule = !changed && _alertsData && _ruleById(_alertsData.rules || [], ruleId);
     var m = rule && rule.expr && rule.expr.metric;
     if (value === undefined || value === null) return "";
     if (!m) return String(Math.round(value * 100) / 100);
@@ -1808,7 +1819,7 @@
     return '<div class="alert-feed-row">' +
       '<span class="af-time">' + esc(_relTime(h.ts)) + '</span>' +
       '<div><div class="af-name">' + esc(_ruleName(h.rule_id)) + '</div>' +
-        '<div class="af-val">' + esc(_alertValueText(h.rule_id, h.value)) + '</div></div>' +
+        '<div class="af-val">' + esc(_alertValueText(h.rule_id, h.value, h.changed)) + '</div></div>' +
       '<span class="badge ' + (h.outcome === "fired" ? "err" : "dim") + '">' + esc(_outcomeText(h.outcome)) + '</span>' +
     '</div>';
   }

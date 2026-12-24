@@ -348,6 +348,7 @@ static size_t scanDirCap() {
 static bool scanDir(fs::FS& fs, const String& dir, JsonArray& arr,
                     const String& filter, bool recursive) {
     const size_t cap = scanDirCap();
+    const long nowOff = tzOffsetAt(time(nullptr));   // what /api/status reports
     std::vector<String> stack;
     stack.push_back(dir);
 
@@ -397,7 +398,13 @@ static bool scanDir(fs::FS& fs, const String& dir, JsonArray& arr,
                     o["size"]  = (uint32_t)entry.size();
                     // Left out when it was written before the clock was set.
                     const time_t mt = entry.getLastWrite();
-                    if (mt > 1600000000) o["mtime"] = (uint32_t)mt;
+                    if (mt > 1600000000) {
+                        o["mtime"] = (uint32_t)mt;
+                        // Written on the other side of a summer/winter change:
+                        // only then does the page need the file's own offset.
+                        const long off = tzOffsetAt(mt);
+                        if (off != nowOff) o["utcOffset"] = off;
+                    }
                 }
             }
             entry.close();

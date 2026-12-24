@@ -99,6 +99,7 @@ bool AlertEngine::begin(fs::FS& fs, const char* path) {
         HistEntry& e = _history[_histHead];
         e.ts    = ho["ts"]    | (uint32_t)0;
         e.value = ho["value"] | 0.0f;
+        e.changed = ho["changed"] | false;
         strncpy(e.rule_id, ho["rule_id"] | "", sizeof(e.rule_id) - 1);
         e.rule_id[sizeof(e.rule_id) - 1] = '\0';
         _histHead = (_histHead + 1) % ALERT_HISTORY_MAX;
@@ -295,6 +296,7 @@ void AlertEngine::_appendHistory(const Rule& rule, float val, uint32_t ts) {
     HistEntry& e = _history[_histHead];
     e.ts    = ts;
     e.value = val;
+    e.changed = false;
     strncpy(e.rule_id, rule.id, sizeof(e.rule_id) - 1);
     _histHead = (_histHead + 1) % ALERT_HISTORY_MAX;
     if (_histCount < ALERT_HISTORY_MAX) _histCount++;
@@ -377,6 +379,7 @@ void AlertEngine::toJson(JsonDocument& doc) const {
         ho["rule_id"] = jsonCopy(e.rule_id);
         ho["value"]   = e.value;
         ho["outcome"] = "fired";
+        if (e.changed) ho["changed"] = true;
     }
 
     xSemaphoreGive(_mutex);
@@ -395,8 +398,21 @@ bool AlertEngine::fromJson(const uint8_t* body, size_t len) {
     if (!_mutex) return false;
     if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) return false;
 
-    _ruleCount = 0;
     JsonArray rules = doc["rules"].as<JsonArray>();
+    // The page gives a past value the unit of its rule's metric. Past values
+    // of a rule that now watches another metric must not get the new unit.
+    for (JsonObject o : rules) {
+        const char* id     = o["id"] | "";
+        const char* metric = o["expr"]["metric"] | "";
+        for (int i = 0; i < _ruleCount; i++) {
+            if (strcmp(_rules[i].id, id) != 0 || strcmp(_rules[i].metric, metric) == 0) continue;
+            for (int h = 0; h < _histCount; h++) {
+                if (strcmp(_history[h].rule_id, id) == 0) _history[h].changed = true;
+            }
+        }
+    }
+
+    _ruleCount = 0;
     for (JsonObject o : rules) {
         if (_ruleCount >= ALERT_MAX_RULES) break;
         if (_parseRule(o, _rules[_ruleCount])) {
@@ -467,6 +483,7 @@ bool AlertEngine::_save() const {
         ho["rule_id"] = jsonCopy(e.rule_id);
         ho["value"]   = e.value;
         ho["outcome"] = "fired";
+        if (e.changed) ho["changed"] = true;
     }
 
     if (doc.overflowed()) return false;   // out of memory: values are missing

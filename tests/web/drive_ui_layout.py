@@ -32,9 +32,11 @@ ALERTS = {"rules": [{"id": "r1", "name": "Dust in the street, long name", "enabl
                      "last_fired": NOW - 900, "actions": ["toast", "mqtt"],
                      "expr": {"sensor": "street", "metric": "pm25", "op": ">", "value": 25, "duration_s": 60}}],
           "history": [{"ts": NOW - 90000, "rule_id": "gone_1", "value": 3, "outcome": "fired"},     # oldest first
+                      {"ts": NOW - 5000, "rule_id": "r1", "value": 61.24, "outcome": "fired", "changed": True},
                       {"ts": NOW - 900, "rule_id": "r1", "value": 31.24, "outcome": "fired"}]}
 FILES = {"files": [{"name": "2026-12-24_a_long_log_name.txt", "path": "/logs/a.txt", "isDir": False, "size": 4000, "mtime": 1798099200},
-                   {"name": "old.txt", "path": "/logs/old.txt", "isDir": False, "size": 10}],
+                   {"name": "old.txt", "path": "/logs/old.txt", "isDir": False, "size": 10},
+                   {"name": "summer.txt", "path": "/logs/summer.txt", "isDir": False, "size": 10, "mtime": 1784106000, "utcOffset": 10800}],
          "used": 1, "total": 2, "percent": 50, "currentFile": ""}
 ANSWERS = {
     "/api/sensors": SENSORS, "/api/alerts": ALERTS, "/api/alerts/toasts": [], "/api/filelist": FILES,
@@ -94,6 +96,8 @@ with sync_playwright() as pw:
         if page == "files":
             t = pg.locator("#list tbody tr").first.inner_text()
             check("2026-12-24 10:00" in t, "files: the time of the last write, by the device's clock (%r)" % t)
+            t = pg.locator("#list tbody tr", has_text="summer.txt").inner_text()
+            check("2026-07-15 12:00" in t, "files: a summer file keeps its summer hour in winter (%r)" % t)
             check(pg.locator("#list .row-acts").first.evaluate("e => getComputedStyle(e).opacity") == "1",
                   "files: the buttons show without hovering")
         pg.close()
@@ -101,8 +105,9 @@ with sync_playwright() as pw:
     print("words")
     pg = opened("/#alerts")
     names = pg.locator("#al-history .af-name").all_inner_texts()
-    check(names == ["Dust in the street, long name", "gone_1"], "the history names the rule, a deleted one by its id (%s)" % names)
+    check(names == ["Dust in the street, long name"] * 2 + ["gone_1"], "the history names the rule, a deleted one by its id (%s)" % names)
     check(pg.locator("#al-history .af-val").first.inner_text() == "31.2 µg/m³", "and gives the value its unit")
+    check(pg.locator("#al-history .af-val").nth(1).inner_text() == "61.24", "but not to one from before the rule changed its metric")
     check(pg.locator(".ar-expr").inner_text() == "street · PM2.5 > 25 µg/m³ · for 60 s", "a rule reads as a sentence")
     pg.evaluate("location.hash='overview'")
     pg.wait_for_timeout(800)

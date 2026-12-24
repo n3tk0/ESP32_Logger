@@ -753,10 +753,12 @@ function filesInit() {
 }
 
 // When a file was last written, by the device's clock, or a dash when it was
-// written before that clock was set.
-function _fileWhen(ts) {
+// written before that clock was set. `utcOffset` comes with a file from the
+// other side of a summer/winter change.
+function _fileWhen(f) {
+  var ts = f.mtime;
   if (!ts) return "—";
-  var off = window.ST && ST.utcOffset !== undefined ? +ST.utcOffset : -new Date(ts * 1000).getTimezoneOffset() * 60;
+  var off = f.utcOffset !== undefined ? +f.utcOffset : window.ST && ST.utcOffset !== undefined ? +ST.utcOffset : -new Date(ts * 1000).getTimezoneOffset() * 60;
   return new Date((ts + off) * 1000).toISOString().slice(0, 16).replace("T", " ");
 }
 
@@ -874,9 +876,9 @@ function filesRender() {
         rows +=
           '<tr><td style="width:32px">' + icon + "</td>" +
           "<td>" + nameCell +
-            (f.isDir ? "" : '<span class="fmeta">' + fmtBytes(f.size) + (f.mtime ? " · " + esc(_fileWhen(f.mtime)) : "") + "</span>") + "</td>" +
+            (f.isDir ? "" : '<span class="fmeta">' + fmtBytes(f.size) + (f.mtime ? " · " + esc(_fileWhen(f)) : "") + "</span>") + "</td>" +
           "<td>" + (f.isDir ? "—" : fmtBytes(f.size)) + "</td>" +
-          "<td>" + esc(_fileWhen(f.mtime)) + "</td>" +
+          "<td>" + esc(_fileWhen(f)) + "</td>" +
           '<td><div class="row-acts">' + actions + "</div></td></tr>";
       });
       list.innerHTML =

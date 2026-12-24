@@ -467,6 +467,21 @@ with sync_playwright() as pw:
     pg.wait_for_timeout(1500)
     check(pg.locator("#topbar-alert-badge").inner_text() == "1", "and the bell comes back by itself")
     pg.close()
+    # Escape gives the focus back to the pencil, inside the list; the list must
+    # still follow the device, and keep the focus where it was.
+    pg, dev = opened("alerts", Device(), init="var si=setInterval;window.setInterval=function(f,t){return si(f,t===30000?500:t)}")
+    pg.wait_for_timeout(500)
+    pg.click(row + '[data-click="alEditRule"]')
+    pg.wait_for_timeout(300)
+    pg.keyboard.press("Escape")
+    on_pencil = "document.activeElement.dataset.click === 'alEditRule' && document.activeElement.isConnected"
+    check(pg.evaluate(on_pencil), "Escape gives the focus back to the pencil")
+    dev.rules[0]["name"] = "Hotter"
+    dev.toasts = [{"rule_id": "r1", "name": "Hot", "value": 31.25, "ts": NOW}]
+    pg.wait_for_timeout(1500)
+    check(pg.locator(row + ".ar-name").inner_text() == "Hotter", "and the list still follows the device")
+    check(pg.evaluate(on_pencil), "without taking the focus")
+    pg.close()
     dev = Device()
     pg, dev = opened("alerts", dev)
     # Read in the same breath as the click: the list's answer cannot come between.
