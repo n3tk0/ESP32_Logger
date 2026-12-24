@@ -131,7 +131,7 @@
       b.addEventListener("click", function () {
         var v = b.dataset.density;
         document.documentElement.setAttribute("data-density", v);
-        try { localStorage.setItem("density", v); } catch (e) {}
+        try { localStorage.setItem("uiDensity", v); } catch (e) {}
         syncToggles();
       });
     });
@@ -141,7 +141,7 @@
     });
     // Navigation shortcuts
     panel.querySelector('[data-role="goto-network"]').addEventListener("click", function () {
-      close(); setTimeout(function () { location.hash = "settings_netime"; }, 80);
+      close(); setTimeout(function () { location.hash = "settings_network"; }, 80);
     });
     panel.querySelector('[data-role="goto-platform"]').addEventListener("click", function () {
       close(); setTimeout(function () { location.hash = "settings_platform"; }, 80);

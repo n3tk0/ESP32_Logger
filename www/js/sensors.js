@@ -26,17 +26,23 @@ function spT(key, fallback, vars) {
 // ============================================================================
 // PLATFORM CONFIG  (platform_config.json management)
 // ============================================================================
-var PCFG = null; // cached platform config object
+var PCFG = null; // cached platform config object; null while it is not known
 var _pcfgFetch = null; // in-flight Promise (dedup concurrent loads)
 
 var _PCFG_DEFAULT = { version: 1, mode: "legacy", sensors: [], aggregation: {}, export: {}, storage: {} };
 
+// PCFG stays null when the read fails. It used to become the empty default,
+// and Save then wrote that over the device's real file: every sensor and
+// exporter gone. Only a device that has no file yet (404) starts from it.
 function pcfgLoad(cb) {
   if (_pcfgFetch) { _pcfgFetch.then(function () { if (cb) cb(PCFG); }); return; }
   _pcfgFetch = fetchWithTimeout("/api/platform_config", {}, 15000)
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (d) { PCFG = d || Object.assign({}, _PCFG_DEFAULT); })
-    .catch(function () { PCFG = Object.assign({}, _PCFG_DEFAULT); })
+    .then(function (r) {
+      if (r.status === 404) return JSON.parse(JSON.stringify(_PCFG_DEFAULT));
+      return r.ok ? r.json() : null;
+    })
+    .then(function (d) { PCFG = d && typeof d === "object" && d.ok !== false ? d : null; })
+    .catch(function () { PCFG = null; })
     .finally(function () { _pcfgFetch = null; if (cb) cb(PCFG); });
 }
 
@@ -129,7 +135,17 @@ function sensorsLoad(opts) {
     .catch(function () { return null; })
     .then(function (d) {
       if (quiet && !d) return;   // a missed round keeps what is shown
-      if (!d || !d.sensors || d.sensors.length === 0) {
+      if (!d) {
+        // Nothing was read: that says nothing about how many sensors there are.
+        if (msg) {
+          msg.innerHTML = esc(spT("notReachable", "The device did not answer.")) +
+            ' <button type="button" class="btn" data-click="sensorsLoad">' + esc(window.I18n ? I18n.t("common.tryAgain") : "Try again") + "</button>";
+        }
+        var subOff = document.getElementById("sensors-sub");
+        if (subOff) subOff.textContent = window.I18n ? I18n.t("common.noConnection") : "No connection";
+        return;
+      }
+      if (!d.sensors || d.sensors.length === 0) {
         if (msg)
           msg.textContent = spT(
             "noSensorsRegistered",
@@ -229,7 +245,12 @@ function sensorsLoad(opts) {
             if (refMs && freshMs) {
               var ageMs = nowMs - refMs;
               ageStr = spT("ago", "{t} ago", { t: _sensorFmtAge(ageMs) });
-              if (ageMs > freshMs * 2) {
+              // A node's sensors each keep their own interval, so one per node
+              // called the slower ones stale. The Collector knows how often
+              // each metric comes and marks the late ones itself (q = 3).
+              var late = s.type === "remote" && lv && lv.q !== undefined
+                ? lv.q === 3 : ageMs > freshMs * 2;
+              if (late) {
                 stateClass = " stale";
               } else if (s.periodic && ageMs > s.read_interval_ms) {
                 sleeping = true;
@@ -303,9 +324,8 @@ function sensorsLoad(opts) {
           _sSparkDraw(svg, svg.getAttribute("data-pts"));
         });
 
-        // Fetch missing sparklines for secondary metrics. Throttle to a small
-        // concurrency — ESPAsyncWebServer has a tiny connection pool, so firing
-        // one /api/data request per metric at once causes timeouts/contention.
+        // The sparklines /api/sensors does not carry: every metric after a
+        // sensor's first.
         var lazySparks = [].slice.call(grid.querySelectorAll(".s-spark-lazy")).filter(function (svg) {
           var hit = _sLazyPts[svg.getAttribute("data-sensor") + "::" + svg.getAttribute("data-metric")];
           if (!hit || Date.now() - hit.at >= SENSORS_LAZY_MAX_AGE_MS) return true;
@@ -326,19 +346,14 @@ function sensorsLoad(opts) {
                     '<path d="' + area + '" fill="currentColor" opacity="0.13"></path>' +
                     '<polyline points="' + pts + '" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.75" vector-effect="non-scaling-stroke"></polyline>');
         }
-        function _drawLazySpark(svg) {
+        // All of them in one turn, which sparkSeries() sends as one or two
+        // /api/sparks requests; each used to be an /api/data request of its own.
+        lazySparks.forEach(function (svg) {
           var sId = svg.getAttribute("data-sensor");
           var mId = svg.getAttribute("data-metric");
-          if (!sId || !mId) return Promise.resolve();
+          if (!sId || !mId) return;
           var cacheKey = sId + "::" + mId;
-          var now  = Math.floor(Date.now() / 1000);
-          var from = now - 3600; // last 1 hour
-          var url = "/api/data?sensor=" + encodeURIComponent(sId)
-                  + "&metric=" + encodeURIComponent(mId)
-                  + "&from=" + from + "&to=" + now
-                  + "&agg=raw&mode=lttb&limit=32";
-          return fetchWithTimeout(url, {}, 5000)
-            .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+          sparkSeries(sId, mId)
             .then(function (res) {
               _sLazyPts[cacheKey] = { at: Date.now(), pts: "" };
               if (!res || !res.data || res.data.length < 2) return;
@@ -365,15 +380,7 @@ function sensorsLoad(opts) {
               _sSparkDraw(svg, pts);
             })
             .catch(function (err) { console.error("Failed to fetch sparkline data:", err); });
-        }
-        // Worker pool: at most MAX_PARALLEL requests in flight; each worker pulls
-        // the next pending sparkline when its request settles.
-        var MAX_PARALLEL = 3, qi = 0;
-        function _nextSpark() {
-          if (qi >= lazySparks.length) return;
-          _drawLazySpark(lazySparks[qi++]).then(_nextSpark);
-        }
-        for (var w = 0; w < Math.min(MAX_PARALLEL, lazySparks.length); w++) _nextSpark();
+        });
         // A redraw keeps the filter that was typed.
         if ((document.getElementById("sensors-filter") || {}).value) sensorsFilter();
       }
@@ -1367,20 +1374,25 @@ document.addEventListener("DOMContentLoaded", function () {
       var sid = this.value;
       var metricSel = document.getElementById(metricId);
       if (!metricSel) return;
-      if (!sid) {
-        metricSel.innerHTML = '<option value="">' + esc(spT("optMetric", "— metric —")) + '</option>';
-        return;
-      }
+      // Emptied at once: the chart's own handler runs next, and must not ask
+      // for the previous sensor's metric.
+      metricSel.innerHTML = '<option value="">' + esc(spT("optMetric", "— metric —")) + '</option>';
+      if (!sid) return;
       getSensors()
         .then(function (d) {
+          if (sensorSel.value !== sid) return;   // another was picked meanwhile
           var s = (d.sensors || []).find(function (s) { return s.id === sid; });
-          if (s && s.metrics) {
-            metricSel.innerHTML = s.metrics
-              .map(function (m) { return '<option value="' + esc(m) + '">' + esc(m) + "</option>"; })
-              .join("");
-          }
+          if (!s || !s.metrics || !s.metrics.length) return;
+          var MT = window.MetricText || {};
+          metricSel.innerHTML = s.metrics
+            .map(function (m) { return '<option value="' + esc(m) + '">' + esc(MT.label ? MT.label(m) : m) + "</option>"; })
+            .join("");
+          sensorChartLoad();
         })
-        .catch(function () {});
+        .catch(function () {
+          var msg = document.getElementById("sc-msg");
+          if (msg) msg.textContent = window.I18n ? I18n.t("common.noConnection") : "No connection";
+        });
     });
   }
   bindSensorMetricSync("sc-sensor", "sc-metric");
@@ -1440,7 +1452,18 @@ function clLoad() {
     msg.textContent = "";
     msg.className = "";
   }
+  // The list is shown by two pages: Core Logic and Hardware.
+  var page = document.getElementById("page-settings_hardware") && currentPage === "settings_hardware"
+    ? "settings_hardware" : currentPage;
+  pageNeeds(page, "platform", "load");
   pcfgLoad(function (cfg) {
+    pageNeeds(page, "platform", cfg ? "ok" : "fail", page === "settings_hardware" ? hwInit : clLoad);
+    if (!cfg) {
+      var box = document.getElementById("cl-sensors-list");
+      if (box) box.innerHTML = '<p class="text-muted" style="padding:1rem">' +
+        esc(spT("listNotLoaded", "The sensor list could not be read.")) + "</p>";
+      return;
+    }
     // Mode — hidden <select> drives the form, .mode-card grid is the UI.
     var modeEl = document.getElementById("cl-mode");
     var mode = cfg.mode || "legacy";
@@ -1621,6 +1644,7 @@ function clRemoveSensor(idx) {
       spT("removedSensor", "Removed {name}", { name: name }),
       spT("removedSensorUndoHint", "Press Undo to restore (save on the page to persist)"),
       function () {
+        if (!PCFG || !PCFG.sensors) return;   // read again since, and failed
         // Re-insert at original index — clamp in case the list shrank.
         var insertAt = Math.min(idx, PCFG.sensors.length);
         PCFG.sensors.splice(insertAt, 0, removed);
@@ -2170,9 +2194,7 @@ function clSave() {
         msg.className = "";
       }
       // Trigger restart so new mode takes effect
-      setTimeout(function () {
-        postWithCsrf("/api/platform_reload", { method: "POST" }, 30000).catch(function () {});
-      }, 500);
+      restartDevice("/api/platform_reload");
     } else {
       if (msg) {
         msg.textContent = spT("saveFailed", "✗ Save failed: {err}", { err: err });
@@ -2226,7 +2248,10 @@ function expLoad() {
   if (document.getElementById("card-http")) document.getElementById("card-http").style.display = caps.indexOf("http") >= 0 ? "" : "none";
   if (document.getElementById("card-sc")) document.getElementById("card-sc").style.display = caps.indexOf("sensor_community") >= 0 ? "" : "none";
   if (document.getElementById("card-osm")) document.getElementById("card-osm").style.display = caps.indexOf("opensensemap") >= 0 ? "" : "none";
+  pageNeeds("settings_export", "platform", "load");
   pcfgLoad(function (cfg) {
+    pageNeeds("settings_export", "platform", cfg ? "ok" : "fail", expLoad);
+    if (!cfg) return;
     var exp = cfg.export || {};
 
     // MQTT
@@ -2495,7 +2520,7 @@ function _setVal(id, val, isCheck) {
 
 function expSave() {
   var msg = document.getElementById("exp-msg");
-  if (!PCFG) PCFG = {};
+  if (!PCFG) return;   // never read: the button is off, nothing to merge into
   if (!PCFG.export) PCFG.export = {};
 
   // Common schedule + sensor selection
@@ -2564,9 +2589,7 @@ function expSave() {
         msg.textContent = spT("savedRestartingExp", "✓ Saved! Restarting…");
         msg.className = "";
       }
-      setTimeout(function () {
-        postWithCsrf("/api/platform_reload", { method: "POST" }, 30000).catch(function () {});
-      }, 500);
+      restartDevice("/api/platform_reload");
     } else {
       if (msg) {
         msg.textContent = spT("saveFailedShort", "✗ {err}", { err: err });

@@ -17,6 +17,7 @@ python3 tests/web/drive_sensors_page.py
 python3 tests/web/drive_sensor_chart.py
 python3 tests/web/drive_overview_sparks.py
 python3 tests/web/drive_modules_page.py
+python3 tests/web/drive_web_guards.py
 ```
 
 | | |
@@ -28,6 +29,7 @@ python3 tests/web/drive_modules_page.py
 | [`drive_sensor_chart.py`](drive_sensor_chart.py) | the Sensors page's cards after Refresh, and the Sensor chart reading the data log's history |
 | [`drive_overview_sparks.py`](drive_overview_sparks.py) | the Overview's sparklines drawn from one `/api/sparks` request, with no `/api/data` request, and a series the device leaves out drawn as nothing |
 | [`drive_modules_page.py`](drive_modules_page.py) | drives `#settings_modules`, including what it says when the reply will not parse |
+| [`drive_web_guards.py`](drive_web_guards.py) | what the pages do when a read fails (no Save over a config that was never read), where a delete goes, unsaved node edits, the restart wait, and the alert rules: edit, delete, snooze, browser notices |
 | [`mock_node.py`](mock_node.py) | a sensor node's setup API (docs/NODE_CONFIG.md §6, and the firmware upload of docs/NODE_OTA.md §5), WiFi or ESP-NOW, serving the committed `src/nodecfg/NodePortalPage.h` |
 | [`drive_node_portal.py`](drive_node_portal.py) | walks the node's own setup wizard for both transports at 360 px |
 

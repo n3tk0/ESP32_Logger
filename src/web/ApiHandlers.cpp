@@ -2063,6 +2063,9 @@ static void handleApiAlertsGet(AsyncWebServerRequest* req) {
 // ---------------------------------------------------------------------------
 // POST /api/alerts — replace the whole rules document and persist it
 // ---------------------------------------------------------------------------
+// The JSON bodies this file takes. Eight alert rules with long names are about
+// 2 KB, more than one TCP segment, so all of them go through accumulateBody().
+static constexpr size_t API_MAX_BODY = 4096;
 static void handleApiAlertsSave(AsyncWebServerRequest* req,
                                 uint8_t* data, size_t len) {
     if (!requireMutatingAuth(req)) return;
@@ -2203,8 +2206,9 @@ void registerApiRoutes(AsyncWebServer& server) {
     server.on("/api/data",              HTTP_GET,  handleApiData);
     server.on("/api/sparks",            HTTP_GET,  handleApiSparks);
     server.on("/api/latest",            HTTP_GET,  handleApiLatest);
-    server.on("/api/sensors",           HTTP_GET,  handleApiSensors);
+    // Longer path first: "/api/sensors" also matches "/api/sensors/…".
     server.on("/api/sensors/read_now",  HTTP_GET,  handleApiSensorReadNow);
+    server.on("/api/sensors",           HTTP_GET,  handleApiSensors);
     server.on("/api/diag",              HTTP_GET,  handleApiDiag);
     server.on("/api/log",               HTTP_GET,  handleApiLog);
     server.on("/api/backup",            HTTP_GET,  handleApiBackup);
@@ -2314,17 +2318,12 @@ void registerApiRoutes(AsyncWebServer& server) {
     if (moduleRegistry.getById("wifi")) {
         server.on("/api/modules/wifi/scan", HTTP_GET,  handleApiWifiScan);
         server.on("/api/modules/wifi/test", HTTP_GET,  handleApiWifiTestPoll);
-        server.on("/api/modules/wifi/test", HTTP_POST,
-            [](AsyncWebServerRequest* r) { /* auth + body handled in onBody below */ },
-            nullptr,
-            [](AsyncWebServerRequest* r, uint8_t* data, size_t len,
-               size_t index, size_t total) {
-                if (index != 0 || len != total) {
-                    r->send(413, "application/json",
-                            "{\"ok\":false,\"error\":\"body too large\"}");
-                    return;
-                }
-                handleApiWifiTest(r, data, len);
+        server.on("/api/modules/wifi/test", HTTP_POST, answeredInBody, nullptr,
+            [](AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
+                String* buf = accumulateBody(r, data, len, index, total, API_MAX_BODY);
+                if (!buf) return;
+                handleApiWifiTest(r, (uint8_t*)buf->c_str(), buf->length());
+                delete buf;
             });
     }
 
@@ -2390,23 +2389,15 @@ void registerApiRoutes(AsyncWebServer& server) {
         // onBody. Registered AFTER enable/restart so it doesn't prefix-swallow
         // them. ESPAsyncWebServer copies the URL internally, so stack-local
         // Strings are fine here.
-        server.on(base.c_str(), HTTP_POST,
-            [](AsyncWebServerRequest* r) { /* auth + body handled in onBody below */ },
-            nullptr,
-            [](AsyncWebServerRequest* r, uint8_t* data, size_t len,
-               size_t index, size_t total) {
-                // Small module payloads (≤ a few hundred bytes) arrive in a
-                // single chunk on LittleFS-backed boards; reject chunked
-                // uploads rather than buffer unbounded bytes in RAM.
-                if (index != 0 || len != total) {
-                    r->send(413, "application/json",
-                            "{\"ok\":false,\"error\":\"body too large\"}");
-                    return;
-                }
+        server.on(base.c_str(), HTTP_POST, answeredInBody, nullptr,
+            [](AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
+                String* buf = accumulateBody(r, data, len, index, total, API_MAX_BODY);
+                if (!buf) return;
                 String url = r->url();
                 String id  = url.substring(sizeof("/api/modules/") - 1);
                 int q = id.indexOf('?'); if (q >= 0) id.remove(q);
-                handleApiModuleUpdate(r, id, data, len);
+                handleApiModuleUpdate(r, id, (uint8_t*)buf->c_str(), buf->length());
+                delete buf;
             });
     }
 
@@ -2415,35 +2406,28 @@ void registerApiRoutes(AsyncWebServer& server) {
     server.on("/api/modules", HTTP_GET, handleApiModulesIndex);
 
     // Alert engine endpoints (4.2 — new IoT features)
-    server.on("/api/alerts",        HTTP_GET,  handleApiAlertsGet);
+    // The longer paths go first, as above: "/api/alerts" also matches
+    // "/api/alerts/…", so it would answer the toasts with the rules and take a
+    // snooze for a new rule list. tools/check_route_order.py holds this.
     server.on("/api/alerts/toasts", HTTP_GET,  handleApiAlertsToasts);
+    server.on("/api/alerts",        HTTP_GET,  handleApiAlertsGet);
     server.on("/api/i2c_scan",      HTTP_POST, handleApiI2cScan);
 
-    // POST /api/alerts — whole-document replace
-    server.on("/api/alerts", HTTP_POST,
-        [](AsyncWebServerRequest* r) { /* auth + body handled in onBody below */ },
-        nullptr,
-        [](AsyncWebServerRequest* r, uint8_t* data, size_t len,
-           size_t index, size_t total) {
-            if (index != 0 || len != total) {
-                r->send(413, "application/json",
-                        "{\"ok\":false,\"error\":\"body too large\"}");
-                return;
-            }
-            handleApiAlertsSave(r, data, len);
+    // POST /api/alerts — whole-document replace; POST /api/alerts/snooze.
+    // Accumulated: eight rules are more than one TCP segment, and taking only
+    // a body that came in one piece meant the last ones could not be saved.
+    server.on("/api/alerts/snooze", HTTP_POST, answeredInBody, nullptr,
+        [](AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
+            String* buf = accumulateBody(r, data, len, index, total, API_MAX_BODY);
+            if (!buf) return;
+            handleApiAlertsSnooze(r, (uint8_t*)buf->c_str(), buf->length());
+            delete buf;
         });
-
-    // POST /api/alerts/snooze
-    server.on("/api/alerts/snooze", HTTP_POST,
-        [](AsyncWebServerRequest* r) { /* auth + body handled in onBody below */ },
-        nullptr,
-        [](AsyncWebServerRequest* r, uint8_t* data, size_t len,
-           size_t index, size_t total) {
-            if (index != 0 || len != total) {
-                r->send(413, "application/json",
-                        "{\"ok\":false,\"error\":\"body too large\"}");
-                return;
-            }
-            handleApiAlertsSnooze(r, data, len);
+    server.on("/api/alerts", HTTP_POST, answeredInBody, nullptr,
+        [](AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
+            String* buf = accumulateBody(r, data, len, index, total, API_MAX_BODY);
+            if (!buf) return;
+            handleApiAlertsSave(r, (uint8_t*)buf->c_str(), buf->length());
+            delete buf;
         });
 }

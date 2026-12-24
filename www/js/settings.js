@@ -16,9 +16,11 @@ function sdInit() {
   if (clEl) clEl.classList.add("hidden");
   if (chev) chev.style.transform = "";
 
+  pageNeeds("settings_device", "status", "load");
   getStatus()
     .then(function (d) {
       ST = d;
+      pageNeeds("settings_device", "status", "ok");
       setVal("sd-devName", d.device || d.deviceName);
       setVal("sd-devId", d.deviceId);
       setVal(
@@ -51,7 +53,8 @@ function sdInit() {
           esc(d.chip || "-") +
           "</div></div>";
       }
-    });
+    })
+    .catch(function () { pageNeeds("settings_device", "status", "fail", sdInit); });
 }
 
 function regenDevId() {
@@ -280,14 +283,15 @@ function hwInit() {
   // The board profile and its header drawing come first: the pin fields show
   // the board's own labels, and the page draws which pads are taken.
   var pinsReady = window.Pins ? Pins.load().catch(function () { return null; }) : Promise.resolve(null);
-  Promise.all([
-    fetchWithTimeout("/export_settings", {}, 15000).then(function (r) { return r.json(); }),
-    pinsReady,
-    // Which features this build has (caps): the form hides what it lacks.
-    getStatus().catch(function () { return null; }),
-  ]).then(function (res) {
-      var d = res[0], pdata = res[1], st = res[2];
-      CFG = d;
+  // Which features this build has (caps): the form hides what it lacks.
+  var statusReady = getStatus().catch(function () { return null; });
+  // Built again from what the device answers; a form left over from an
+  // earlier visit must not be there to save if this read fails.
+  var host = document.getElementById("hw-host");
+  if (host) host.innerHTML = "";
+  loadSettings("settings_hardware", hwInit, function (d) {
+    return Promise.all([pinsReady, statusReady]).then(function (res) {
+      var pdata = res[0], st = res[1];
       var hw = d.hardware || {};
       var defaults = {
         storageType: 0, wakeupMode: 0, debounceMs: 100, cpuFreqMHz: 80,
@@ -321,6 +325,7 @@ function hwInit() {
         if (img)  img.src = th.boardDiagramPath + "?v=" + Date.now();
       }
     });
+  });
   // Chunk G: sensor list moved here from the (legacy) Flow Meter page.
   if (document.getElementById("cl-sensors-list") && typeof clLoad === "function") {
     clLoad();
@@ -396,53 +401,48 @@ function thInit() {
   }
   _syncSeg("th-density-seg", "comfortable", "uiDensity");
   _syncSeg("th-accent-seg",  "cyan",        "accentColor");
-  fetchWithTimeout("/export_settings", {}, 15000)
-    .then(function (r) {
-      return r.json();
-    })
-    .then(function (d) {
-      CFG = d;
-      var th = d.theme || {};
-      var mode = th.mode !== undefined ? th.mode : 0;
-      setVal("th-mode", mode);
-      if (seg) seg.querySelectorAll("button").forEach(function (b) {
-        b.classList.toggle("active", String(b.getAttribute("data-v")) === String(mode));
-      });
-      setChk("th-icons", th.showIcons);
-
-      var isDark =
-        mode === 1 ||
-        (mode === 2 &&
-          window.matchMedia &&
-          window.matchMedia("(prefers-color-scheme: dark)").matches);
-
-      setVal("th-primary", th.primaryColor || "#275673");
-      setVal("th-secondary", th.secondaryColor || "#4a5568");
-      setVal("th-lightBg",   th.lightBgColor   || "#f0f2f5");
-      setVal("th-darkBg",    th.darkBgColor    || "#0f172a");
-      setVal("th-lightText", th.lightTextColor || "#2d3748");
-      setVal("th-darkText",  th.darkTextColor  || "#e2e8f0");
-      setVal("th-ff", th.ffColor || "#275673");
-      setVal("th-pf", th.pfColor || "#7eb0d5");
-      setVal("th-other", th.otherColor || "#a0aec0");
-      setVal("th-bar", th.storageBarColor || "#27ae60");
-      setVal("th-bar70", th.storageBar70Color || "#f39c12");
-      setVal("th-bar90", th.storageBar90Color || "#e74c3c");
-      setVal("th-barB", th.storageBarBorder || "#cccccc");
-      setVal("th-logo", th.logoSource);
-      setVal("th-favicon", th.faviconPath);
-      setVal("th-board", th.boardDiagramPath);
-      setVal("th-chartSrc", th.chartSource !== undefined ? th.chartSource : 0);
-      var pr = document.getElementById("chartPathRow");
-      if (pr)
-        pr.style.display =
-          th.chartSource == 0 || !th.chartSource ? "block" : "none";
-      setVal("th-chartPath", th.chartLocalPath);
-      setVal(
-        "th-labelFmt",
-        th.chartLabelFormat !== undefined ? th.chartLabelFormat : 0,
-      );
+  loadSettings("settings_theme", thInit, function (d) {
+    var th = d.theme || {};
+    var mode = th.mode !== undefined ? th.mode : 0;
+    setVal("th-mode", mode);
+    if (seg) seg.querySelectorAll("button").forEach(function (b) {
+      b.classList.toggle("active", String(b.getAttribute("data-v")) === String(mode));
     });
+    setChk("th-icons", th.showIcons);
+
+    var isDark =
+      mode === 1 ||
+      (mode === 2 &&
+        window.matchMedia &&
+        window.matchMedia("(prefers-color-scheme: dark)").matches);
+
+    setVal("th-primary", th.primaryColor || "#275673");
+    setVal("th-secondary", th.secondaryColor || "#4a5568");
+    setVal("th-lightBg",   th.lightBgColor   || "#f0f2f5");
+    setVal("th-darkBg",    th.darkBgColor    || "#0f172a");
+    setVal("th-lightText", th.lightTextColor || "#2d3748");
+    setVal("th-darkText",  th.darkTextColor  || "#e2e8f0");
+    setVal("th-ff", th.ffColor || "#275673");
+    setVal("th-pf", th.pfColor || "#7eb0d5");
+    setVal("th-other", th.otherColor || "#a0aec0");
+    setVal("th-bar", th.storageBarColor || "#27ae60");
+    setVal("th-bar70", th.storageBar70Color || "#f39c12");
+    setVal("th-bar90", th.storageBar90Color || "#e74c3c");
+    setVal("th-barB", th.storageBarBorder || "#cccccc");
+    setVal("th-logo", th.logoSource);
+    setVal("th-favicon", th.faviconPath);
+    setVal("th-board", th.boardDiagramPath);
+    setVal("th-chartSrc", th.chartSource !== undefined ? th.chartSource : 0);
+    var pr = document.getElementById("chartPathRow");
+    if (pr)
+      pr.style.display =
+        th.chartSource == 0 || !th.chartSource ? "block" : "none";
+    setVal("th-chartPath", th.chartLocalPath);
+    setVal(
+      "th-labelFmt",
+      th.chartLabelFormat !== undefined ? th.chartLabelFormat : 0,
+    );
+  });
 }
 
 function themeSave(e, form) {
@@ -629,31 +629,28 @@ function netInit() {
         setVal("net-dns-current", d.dns || "");
       }
       netToggleStatic(); // Trigger UI update based on new loaded current properties
-    });
-  fetchWithTimeout("/export_settings", {}, 15000)
-    .then(function (r) {
-      return r.json();
     })
-    .then(function (d) {
-      CFG = d;
-      var net = d.network || {};
-      setVal("net-mode", net.wifiMode !== undefined ? net.wifiMode : 0);
-      netToggleMode();
-      setVal("net-apSSID", net.apSSID);
-      setVal("net-apPass", net.apPassword || "");
-      setVal("net-apIP", net.apIP || "");
-      setVal("net-apGW", net.apGateway || "");
-      setVal("net-apSN", net.apSubnet || "");
-      setVal("net-cSSID", net.clientSSID);
-      setVal("net-cPass", net.clientPassword || "");
-      setChk("staticCheck", net.useStaticIP);
-      setVal("net-ip2", net.staticIP || "0.0.0.0");
-      setVal("net-gw", net.gateway || "0.0.0.0");
-      setVal("net-sn", net.subnet || "0.0.0.0");
-      setVal("net-dns", net.dns || "0.0.0.0");
-      setVal("net-txPower", net.txPower || 0);
-      netToggleStatic();
-    });
+    .catch(function () { setEl("net-status", t("common.noConnection")); });
+  loadSettings("settings_network", netInit, function (d) {
+    var net = d.network || {};
+    setVal("net-mode", net.wifiMode !== undefined ? net.wifiMode : 0);
+    netToggleMode();
+    setVal("net-apSSID", net.apSSID);
+    setVal("net-apPass", net.apPassword || "");
+    setVal("net-apIP", net.apIP || "");
+    setVal("net-apGW", net.apGateway || "");
+    setVal("net-apSN", net.apSubnet || "");
+    setVal("net-cSSID", net.clientSSID);
+    setVal("net-cPass", net.clientPassword || "");
+    setChk("staticCheck", net.useStaticIP);
+    _netStatic = { on: false, typed: null };
+    setVal("net-ip2", net.staticIP || "0.0.0.0");
+    setVal("net-gw", net.gateway || "0.0.0.0");
+    setVal("net-sn", net.subnet || "0.0.0.0");
+    setVal("net-dns", net.dns || "0.0.0.0");
+    setVal("net-txPower", net.txPower || 0);
+    netToggleStatic();
+  });
 }
 
 function getRssiInfo(rssi) {
@@ -707,27 +704,36 @@ function netToggleMode() {
 }
 
 // Matches original: function toggleStatic()
+var _netStatic = { on: false, typed: null };
 function netToggleStatic() {
   var en =
     document.getElementById("staticCheck") &&
     document.getElementById("staticCheck").checked;
 
-  // Manage which values are in the text inputs: current connection vs static config
-  if (!en && ST && ST.wifi === "client") {
-    // Not using static, and we are connected: show current DHCP details
-    setVal("net-ip2", getVal("net-ip2-current"));
-    setVal("net-gw", getVal("net-gw-current"));
-    setVal("net-sn", getVal("net-sn-current"));
-    setVal("net-dns", getVal("net-dns-current"));
-  } else if (CFG && CFG.network) {
-    // Enforce restoring CFG when we switch back to 'static'
-    setVal("net-ip2", CFG.network.staticIP || "0.0.0.0");
-    setVal("net-gw", CFG.network.gateway || "0.0.0.0");
-    setVal("net-sn", CFG.network.subnet || "0.0.0.0");
-    setVal("net-dns", CFG.network.dns || "0.0.0.0");
+  // The boxes show the connection's own addresses while static is off, and
+  // the static ones while it is on. This also runs when /api/status answers,
+  // so addresses being typed are left alone, and those typed before static
+  // was switched off come back when it is switched on again.
+  var ids = ["net-ip2", "net-gw", "net-sn", "net-dns"];
+  if (en && _netStatic.on) {
+    // already on: the boxes are the reader's
+  } else if (en) {
+    var net = (CFG && CFG.network) || {};
+    var saved = [net.staticIP, net.gateway, net.subnet, net.dns];
+    var was = _netStatic.typed;
+    // Nothing saved yet: keep the connection's addresses as a start.
+    if (was || (saved[0] && saved[0] !== "0.0.0.0")) {
+      ids.forEach(function (id, i) { setVal(id, was ? was[i] : saved[i] || "0.0.0.0"); });
+    }
+  } else {
+    if (_netStatic.on) _netStatic.typed = ids.map(getVal);
+    if (ST && ST.wifi === "client") {
+      ids.forEach(function (id) { setVal(id, getVal(id + "-current")); });
+    }
   }
+  _netStatic.on = !!en;
 
-  ["net-ip2", "net-gw", "net-sn", "net-dns"].forEach(function (id) {
+  ids.forEach(function (id) {
     var el = document.getElementById(id);
     if (!el) return;
     el.disabled = !en;
@@ -747,14 +753,29 @@ function netScanWifi() {
   // /wifi_scan_start is behind requireMutatingAuth (CSRF), so it must be
   // called with a token — a plain GET 403s and the scan never starts (this
   // was the root cause of the perpetual "Scan failed").
-  postWithCsrf("/wifi_scan_start", { method: "GET" }, 15000).then(function () {
-    setTimeout(netCheckScan, 2000);
-  });
+  netScanKick(2000);
+}
+// Start a scan and look for its result after `wait` ms. A start that does not
+// get through says so: the list used to stay on "Scanning…" for good.
+function netScanKick(wait) {
+  postWithCsrf("/wifi_scan_start", { method: "GET" }, 15000)
+    .then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      setTimeout(netCheckScan, wait);
+    })
+    .catch(netScanFailed);
+}
+function netScanFailed(e) {
+  var t = window.I18n ? I18n.t : function (k) { return k; };
+  var list = document.getElementById("wifiList");
+  if (list) list.innerHTML = "<div class='list-item'>✗ " +
+    esc(t("settingsPages.netScanFailed", { err: (e && e.message) || e })) + "</div>";
 }
 function netCheckScan() {
   var t = window.I18n ? I18n.t : function (k) { return k; };
   fetchWithTimeout("/wifi_scan_result", {}, 15000)
     .then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     })
     .then(function (d) {
@@ -777,9 +798,7 @@ function netCheckScan() {
         if (netScanRetries < 10) {
           list.innerHTML =
             "<div class='list-item'>🔍 " + esc(t("settingsPages.netScanningTries", { n: netScanRetries })) + "</div>";
-          postWithCsrf("/wifi_scan_start", { method: "GET" }, 15000).then(
-            function () { setTimeout(netCheckScan, 1200); }
-          );
+          netScanKick(1200);
         } else {
           list.innerHTML = "";
           var errRow = document.createElement("div");
@@ -830,15 +849,22 @@ var netTestPollTimer = null;
 // The ssid/pass of the last test that connected — what lets a Save move the
 // nodes (netSaveForm) without testing the same credentials a second time.
 var netLastTestOk = null;
-function netTestPoll(out, tries, done) {
+// A Collector that is a client itself has to leave its network to try another,
+// so for some seconds nothing answers: that is part of a working test, and only
+// NET_TEST_WAIT_MS without a result ends it.
+var NET_TEST_WAIT_MS = 30000;
+function netTestPoll(out, until, done) {
   if (!out) return done(false);
   var t = window.I18n ? I18n.t : function (k) { return k; };
-  if (tries > 20) {          // 20×600ms ≈ 12s — safely over the 8s server cap
+  if (Date.now() > until) {
     out.textContent = "✗ " + t("settingsPages.netTestTimedOut");
     out.style.color = "var(--danger)";
     return done(false);
   }
-  fetchWithTimeout("/api/modules/wifi/test", {}, 15000)
+  function again() {
+    netTestPollTimer = setTimeout(function () { netTestPoll(out, until, done); }, 600);
+  }
+  fetchWithTimeout("/api/modules/wifi/test", {}, 5000)
     .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
     .then(function (d) {
       if (d.state === "success") {
@@ -850,9 +876,7 @@ function netTestPoll(out, tries, done) {
         out.style.color = "var(--danger)";
         done(false);
       } else if (d.state === "running") {
-        netTestPollTimer = setTimeout(function () {
-          netTestPoll(out, tries + 1, done);
-        }, 600);
+        again();
       } else {
         out.textContent = t("settingsPages.netTestResultExpired");
         out.style.color = "var(--text-muted)";
@@ -860,6 +884,7 @@ function netTestPoll(out, tries, done) {
       }
     })
     .catch(function (e) {
+      if (typeof e !== "number" || e === 503) return again();
       out.textContent = "✗ " + e;
       out.style.color = "var(--danger)";
       done(false);
@@ -886,7 +911,7 @@ function netRunTest(ssid, pass) {
       .then(function (resp) {
         if (!out) return done(false);
         if (resp.status === 202) {
-          netTestPoll(out, 0, done);
+          netTestPoll(out, Date.now() + NET_TEST_WAIT_MS, done);
         } else {
           out.textContent = "✗ " + (resp.body.error || t("settingsPages.netTestStartFailed"));
           out.style.color = "var(--danger)";
@@ -1023,30 +1048,26 @@ function timeInit() {
       var dateEl = document.getElementById("date");
       if (dateEl && !dateEl.value)
         dateEl.value = new Date().toISOString().slice(0, 10);
-    });
-  fetchWithTimeout("/export_settings", {}, 15000)
-    .then(function (r) {
-      return r.json();
     })
-    .then(function (d) {
-      CFG = d;
-      var net = d.network || {};
-      setVal("time-ntp", net.ntpServer || "pool.ntp.org");
-      setVal("time-tz", net.timezone !== undefined ? net.timezone : 0);
-      setVal("time-dst", net.dstRule !== undefined ? net.dstRule : 0);
-      timeDstPreview();
-      // The "Now:" line comes from /api/status, so refresh it once the
-      // device has applied a newly saved zone or rule.
-      var f = document.querySelector('form[data-save-url="/save_time"]');
-      if (f && !f._dstHooked) {
-        f._dstHooked = true;
-        f.addEventListener("submit", function () {
-          setTimeout(function () {
-            getStatus({ maxAgeMs: 0 }).then(function (d) { ST = d; timeDstPreview(); });
-          }, 1500);
-        });
-      }
-    });
+    .catch(function () {});   // the settings' own read below reports it
+  loadSettings("settings_time", timeInit, function (d) {
+    var net = d.network || {};
+    setVal("time-ntp", net.ntpServer || "pool.ntp.org");
+    setVal("time-tz", net.timezone !== undefined ? net.timezone : 0);
+    setVal("time-dst", net.dstRule !== undefined ? net.dstRule : 0);
+    timeDstPreview();
+    // The "Now:" line comes from /api/status, so refresh it once the
+    // device has applied a newly saved zone or rule.
+    var f = document.querySelector('form[data-save-url="/save_time"]');
+    if (f && !f._dstHooked) {
+      f._dstHooked = true;
+      f.addEventListener("submit", function () {
+        setTimeout(function () {
+          getStatus({ maxAgeMs: 0 }).then(function (d) { ST = d; timeDstPreview(); });
+        }, 1500);
+      });
+    }
+  });
 }
 
 // The next change between winter and summer time under the rule and zone on
@@ -1281,80 +1302,84 @@ function dlInit() {
       .catch(function () { /* leave card visible if status unreachable */ });
   }
 
-  fetchWithTimeout("/api/filelist?filter=log&recursive=1", {}, 15000)
-    .then(function (r) {
-      return r.json();
-    })
-    .then(function (d) {
-      var sel = document.getElementById("curFile");
-      if (!sel) return;
-      sel.innerHTML = "";
-      var curFile = d.currentFile || "";
-      (d.files || []).forEach(function (f) {
-        var opt = document.createElement("option");
-        opt.value = f.path;
-        opt.textContent = f.path;
-        sel.appendChild(opt);
-      });
-      fetchWithTimeout("/export_settings", {}, 15000)
-        .then(function (r2) {
-          return r2.json();
-        })
-        .then(function (cfg) {
-          CFG = cfg;
-          var dl = cfg.datalog || {};
-          if (curFile) sel.value = curFile;
-          setVal("dl-prefix", dl.prefix || "datalog");
-          setVal("dl-folder", dl.folder || "");
-          setChk("dl-tsFile", dl.timestampFilename || false);
-          setChk("dl-devId",  dl.includeDeviceId || false);
-          setVal("dl-rotation", dl.rotation !== undefined ? dl.rotation : 0);
-          var msGrp = document.getElementById("maxSizeGroup");
-          if (msGrp) msGrp.style.display = dl.rotation == 4 ? "block" : "none";
-          setVal("dl-maxSize", dl.maxSizeKB || 500);
-          setVal("dl-maxEntries", dl.maxEntries || 10000);
-          setVal("dl-date", dl.dateFormat !== undefined ? dl.dateFormat : 1);
-          setVal("dl-time", dl.timeFormat !== undefined ? dl.timeFormat : 0);
-          setVal("dl-end", dl.endFormat !== undefined ? dl.endFormat : 0);
-          setChk("dl-boot", !!dl.includeBootCount);
-          setVal("dl-vol", dl.volumeFormat !== undefined ? dl.volumeFormat : 0);
-          setChk("dl-extra", !!dl.includeExtraPresses);
-          setChk("dl-pcEnabled", dl.postCorrectionEnabled);
-          var pcF = document.getElementById("pcFields");
-          if (pcF)
-            pcF.style.display = dl.postCorrectionEnabled ? "block" : "none";
-          setVal("dl-pfff", dl.pfToFfThreshold);
-          setVal("dl-ffpf", dl.ffToPfThreshold);
-          setVal("dl-hold", dl.manualPressThresholdMs);
-          // Only what this device can log: Volume with a flowmeter, FF/PF
-          // with a button pin (the firmware leaves the rest out anyway).
-          var av = dl.avail || { volume: true, ff: true, pf: true };
-          _dlAvail = av;
-          var vf = document.getElementById("dl-volField");
-          if (vf) vf.style.display = av.volume ? "" : "none";
-          var ew = document.getElementById("dl-extraWrap");
-          if (ew) ew.style.display = (av.ff || av.pf) ? "" : "none";
-          var lg = cfg.logger || {};
-          setChk("dl-sensOn", lg.csvLoggingEnabled === undefined ? true : lg.csvLoggingEnabled);
-          setVal("dl-aggSec", lg.aggregationIntervalSec || 60);
-          var sc = dl.sensorCols || { auto: true, cols: [] };
-          setChk("dl-colsAuto", sc.auto !== false);
-          var build = function (sensors) { _dlSensors = sensors; dlColsBuild(sc, sensors); };
-          (typeof getSensors === "function" ? getSensors({ maxAgeMs: 0 }) : Promise.resolve(null))
-            .then(function (d) { build((d && d.sensors) || []); })
-            .catch(function () { build([]); });
-          dlUpdatePreview();
-        });
+  loadSettings("settings_datalog", dlInit, function (cfg) {
+    // Without the list the current log file is unknown, and saving would
+    // send none: that is a failed load too.
+    return dlLoadFiles().then(function (d) {
+      if (!d) throw new Error("no file list");
+      _dlFill(cfg, d);
     });
-  dlLoadFiles();
+  });
 }
 
+// The storage the data log is written to, as /api/filelist and /delete name it.
+function _dlStorage() {
+  return CFG && CFG.hardware && +CFG.hardware.storageType === 1 ? "sdcard" : "internal";
+}
+
+function _dlFill(cfg, d) {
+  var sel = document.getElementById("curFile");
+  if (!sel) return;
+  sel.innerHTML = "";
+  var curFile = d.currentFile || "";
+  (d.files || []).forEach(function (f) {
+    var opt = document.createElement("option");
+    opt.value = f.path;
+    opt.textContent = f.path;
+    sel.appendChild(opt);
+  });
+  var dl = cfg.datalog || {};
+  if (curFile) sel.value = curFile;
+  setVal("dl-prefix", dl.prefix || "datalog");
+  setVal("dl-folder", dl.folder || "");
+  setChk("dl-tsFile", dl.timestampFilename || false);
+  setChk("dl-devId",  dl.includeDeviceId || false);
+  setVal("dl-rotation", dl.rotation !== undefined ? dl.rotation : 0);
+  var msGrp = document.getElementById("maxSizeGroup");
+  if (msGrp) msGrp.style.display = dl.rotation == 4 ? "block" : "none";
+  setVal("dl-maxSize", dl.maxSizeKB || 500);
+  setVal("dl-maxEntries", dl.maxEntries || 10000);
+  setVal("dl-date", dl.dateFormat !== undefined ? dl.dateFormat : 1);
+  setVal("dl-time", dl.timeFormat !== undefined ? dl.timeFormat : 0);
+  setVal("dl-end", dl.endFormat !== undefined ? dl.endFormat : 0);
+  setChk("dl-boot", !!dl.includeBootCount);
+  setVal("dl-vol", dl.volumeFormat !== undefined ? dl.volumeFormat : 0);
+  setChk("dl-extra", !!dl.includeExtraPresses);
+  setChk("dl-pcEnabled", dl.postCorrectionEnabled);
+  var pcF = document.getElementById("pcFields");
+  if (pcF)
+    pcF.style.display = dl.postCorrectionEnabled ? "block" : "none";
+  setVal("dl-pfff", dl.pfToFfThreshold);
+  setVal("dl-ffpf", dl.ffToPfThreshold);
+  setVal("dl-hold", dl.manualPressThresholdMs);
+  // Only what this device can log: Volume with a flowmeter, FF/PF
+  // with a button pin (the firmware leaves the rest out anyway).
+  var av = dl.avail || { volume: true, ff: true, pf: true };
+  _dlAvail = av;
+  var vf = document.getElementById("dl-volField");
+  if (vf) vf.style.display = av.volume ? "" : "none";
+  var ew = document.getElementById("dl-extraWrap");
+  if (ew) ew.style.display = (av.ff || av.pf) ? "" : "none";
+  var lg = cfg.logger || {};
+  setChk("dl-sensOn", lg.csvLoggingEnabled === undefined ? true : lg.csvLoggingEnabled);
+  setVal("dl-aggSec", lg.aggregationIntervalSec || 60);
+  var sc = dl.sensorCols || { auto: true, cols: [] };
+  setChk("dl-colsAuto", sc.auto !== false);
+  var build = function (sensors) { _dlSensors = sensors; dlColsBuild(sc, sensors); };
+  (typeof getSensors === "function" ? getSensors({ maxAgeMs: 0 }) : Promise.resolve(null))
+    .then(function (d) { build((d && d.sensors) || []); })
+    .catch(function () { build([]); });
+  dlUpdatePreview();
+}
+
+// Draws the list of log files; resolves with the device's answer, or null.
 function dlLoadFiles() {
   var el = document.getElementById("dl-files");
-  if (!el) return;
-  fetchWithTimeout("/api/filelist?filter=log&recursive=1", {}, 15000)
+  if (!el) return Promise.resolve(null);
+  var st = _dlStorage();
+  return fetchWithTimeout("/api/filelist?filter=log&recursive=1&storage=" + st, {}, 15000)
     .then(function (r) {
-      return r.json();
+      return r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status));
     })
     .then(function (d) {
       var files = d.files || [],
@@ -1362,7 +1387,7 @@ function dlLoadFiles() {
       if (!files.length) {
         var t0 = window.I18n ? I18n.t : function (k) { return k; };
         el.innerHTML = "<div class='list-item text-muted'>" + esc(t0("settingsPages.dlNoLogFiles")) + "</div>";
-        return;
+        return d;
       }
       var html = "";
       files.forEach(function (f) {
@@ -1378,30 +1403,36 @@ function dlLoadFiles() {
           "</span><span class='btn-group'>" +
           "<a href='/download?file=" +
           encodeURIComponent(f.path) +
+          "&storage=" + st +
           "' class='btn'>📥</a>";
         if (!isCur) {
           html +=
             ' <button data-click="dlDeleteFile" data-args="' +
-            esc(JSON.stringify([f.path])) +
+            esc(JSON.stringify([f.path, st])) +
             '" class=\'btn warn\'>🗑️</button>';
         }
         html += "</span></div>";
       });
       el.innerHTML = html;
+      return d;
+    })
+    .catch(function (e) {
+      var t0 = window.I18n ? I18n.t : function (k) { return k; };
+      el.innerHTML = "<div class='list-item text-danger'>" + esc(t0("settingsPages.errGeneric", { err: e.message })) + "</div>";
+      return null;
     });
 }
 
-// Uses storage=internal explicitly — matches original failsafe fix
-function dlDeleteFile(path) {
+// `storage` is the one the list was read from.
+function dlDeleteFile(path, storage) {
   var t = window.I18n ? I18n.t : function (k) { return k; };
   if (!confirm(t("settingsPages.confirmDeleteFile", { path: path }))) return;
   getCsrfToken().then(function (token) {
     fetchWithTimeout(
-      "/delete?path=" + encodeURIComponent(path) + "&storage=internal&csrf=" + encodeURIComponent(token),
+      "/delete?path=" + encodeURIComponent(path) + "&storage=" + storage + "&csrf=" + encodeURIComponent(token),
       { method: "POST" },
       30000
-    ).then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
+    ).then(writeAnswer).then(function () {
       showToast(t("settingsPages.fileDeleted"), path, "ok");
       dlLoadFiles();
     }).catch(function (err) {

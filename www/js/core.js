@@ -285,6 +285,72 @@ function getStatus(opts) {
 }
 window.getStatus = getStatus;
 
+// An hour of one series as {data: [{v}, …]}. Series asked for in the same turn
+// go out together on the next one, as few /api/sparks requests as they fit in:
+// the Overview and the Sensors page share it.
+//
+// An answer is reused for a minute: the Overview's deck is drawn more than
+// once while the page loads (the sensor list arriving re-renders it), and its
+// cards and the Sensors page show the same series.
+var _sparkBatch = null;
+var SPARK_BATCH_MAX = 12;   // the device's limit per request
+var _sparkCache = {};
+var SPARK_REUSE_MS = 60000;
+function sparkSeries(sensorId, metric) {
+  var key = sensorId + "::" + metric, hit = _sparkCache[key];
+  if (hit && Date.now() - hit.at < SPARK_REUSE_MS) return hit.p;
+  if (!_sparkBatch) {
+    var now = Math.floor(Date.now() / 1000);
+    _sparkBatch = { from: now - 3600, to: now, items: [] };
+    setTimeout(_sparkFlush, 0);
+  }
+  var b = _sparkBatch;
+  var p = new Promise(function (resolve, reject) {
+    b.items.push({ sensor: sensorId, metric: metric, resolve: resolve, reject: reject });
+  });
+  _sparkCache[key] = { at: Date.now(), p: p };
+  p.catch(function () { if (_sparkCache[key] && _sparkCache[key].p === p) delete _sparkCache[key]; });
+  return p;
+}
+function _sparkFlush() {
+  var b = _sparkBatch;
+  _sparkBatch = null;
+  if (!b) return;
+  for (var i = 0; i < b.items.length; i += SPARK_BATCH_MAX) {
+    _sparkSend(b.from, b.to, b.items.slice(i, i + SPARK_BATCH_MAX));
+  }
+}
+function _sparkSend(from, to, items) {
+  var s = items.map(function (it) {
+    return encodeURIComponent(it.sensor) + ":" + encodeURIComponent(it.metric);
+  }).join(",");
+  fetchWithTimeout("/api/sparks?s=" + s + "&from=" + from + "&to=" + to + "&limit=40", {}, 8000)
+    .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+    .then(function (res) {
+      var by = {};
+      (res && Array.isArray(res.series) ? res.series : []).forEach(function (se) {
+        by[se.sensor + "::" + se.metric] = se.v;
+      });
+      items.forEach(function (it) {
+        var v = by[it.sensor + "::" + it.metric];
+        // A series left out of the answer is one whose name the device
+        // will not echo (a space, a letter outside ASCII): that one asks
+        // /api/data on its own, as every card did before.
+        if (!Array.isArray(v)) {
+          fetchWithTimeout("/api/data?sensor=" + encodeURIComponent(it.sensor) +
+              "&metric=" + encodeURIComponent(it.metric) + "&from=" + from + "&to=" + to +
+              "&agg=raw&mode=lttb&limit=40", {}, 8000)
+            .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+            .then(it.resolve, it.reject);
+          return;
+        }
+        // The shape the drawing below reads, as /api/data gives it.
+        it.resolve({ data: v.map(function (x) { return { v: x }; }) });
+      });
+    })
+    .catch(function (e) { items.forEach(function (it) { it.reject(e); }); });
+}
+
 // ============================================================================
 // GLOBALS
 // ============================================================================
@@ -293,7 +359,7 @@ var CFG = {}; // cached /export_settings payload
 var _stFetchedAt = 0;     // ms epoch when ST was last filled
 var _stInflight  = null;  // dedupe concurrent callers
 var dbChart = null; // uPlot instance on dashboard
-var dbRawData = ""; // raw log text for dashboard
+var dbRawData = null; // raw log text for dashboard; null = not loaded ("" is an empty file)
 var dbFilteredData = []; // filtered, parsed rows
 var liveTimer = null; // live page polling interval (fallback)
 var liveES    = null; // live page EventSource (preferred transport)
@@ -439,6 +505,7 @@ var LEGAL_POPUP_IDS = ["restartPopup", "popup", "movePopup", "sensorPopup"];
 function showPopup(id) {
   if (LEGAL_POPUP_IDS.indexOf(id) === -1) { console.warn("showPopup: unknown id", id); return; }
   var el = document.getElementById(id); if (!el) return;
+  if (id === "restartPopup" && !_rWaiting) restartAsk();
   el.style.display = "flex";
   // Move focus into the dialog (WCAG 2.4.3) — first field, else first button.
   var f = el.querySelector("input:not([type=hidden]), select, textarea") ||
@@ -469,7 +536,8 @@ window.addEventListener("DOMContentLoaded", function () {
     fetchWithTimeout("/api/status")
       .then(function (r) {
         setConnState(r.ok);
-        return r.json();
+        // An error's JSON body is not a status: keep none, and ask again.
+        return r.ok ? r.json() : {};
       })
       .catch(function () {
         setConnState(false);
@@ -477,7 +545,7 @@ window.addEventListener("DOMContentLoaded", function () {
       }),
     fetchWithTimeout("/export_settings")
       .then(function (r) {
-        return r.json();
+        return r.ok ? r.json() : {};
       })
       .catch(function () {
         return {};
@@ -485,7 +553,8 @@ window.addEventListener("DOMContentLoaded", function () {
   ]).then(function (results) {
     ST = results[0];
     CFG = results[1];
-    _stFetchedAt = Date.now();   // seed the cache used by getStatus()
+    // Seed the cache used by getStatus(), but only with a real answer.
+    _stFetchedAt = ST.version !== undefined ? Date.now() : 0;
     applyStatus(ST);
     var hash = location.hash.replace("#", "") || homePage();
     navigateTo(hash);
@@ -750,7 +819,7 @@ function quickDensityToggle() {
   var curr = root.getAttribute("data-density") || "comfortable";
   var next = curr === "compact" ? "comfortable" : "compact";
   root.setAttribute("data-density", next);
-  try { localStorage.setItem("density", next); } catch (e) {}
+  try { localStorage.setItem("uiDensity", next); } catch (e) {}
   _densitySyncBtn(next);
 }
 function _densitySyncBtn(d) {
@@ -775,7 +844,7 @@ function setAccent(name) {
   var allowed = { cyan:1, amber:1, green:1, violet:1 };
   if (!allowed[name]) return;
   document.documentElement.setAttribute("data-accent", name);
-  try { localStorage.setItem("accent", name); } catch (e) {}
+  try { localStorage.setItem("accentColor", name); } catch (e) {}
   // Mark the active swatch
   var pop = document.querySelectorAll(".accent-swatch");
   for (var i = 0; i < pop.length; i++) {
@@ -798,21 +867,9 @@ document.addEventListener("click", function (e) {
   if (btn) btn.setAttribute("aria-expanded", "false");
 });
 
-// Restore persisted density + accent on script load (DOM is ready — this
-// script is at the bottom of <body>).  theme-boot.js handles theme; these
-// two are not visually-critical pre-paint so it's safe to apply here.
-(function _restoreDensityAndAccent() {
-  try {
-    var d = localStorage.getItem("density");
-    if (d === "compact" || d === "comfortable") {
-      document.documentElement.setAttribute("data-density", d);
-    }
-    var a = localStorage.getItem("accent");
-    if (a && /^(cyan|amber|green|violet)$/.test(a)) {
-      document.documentElement.setAttribute("data-accent", a);
-    }
-  } catch (e) {}
-  // Sync UI affordances after DOM is parsed
+// theme-boot.js has set density and accent before the first paint; here the
+// buttons only follow them.
+(function _syncDensityAndAccent() {
   function sync() {
     _densitySyncBtn(document.documentElement.getAttribute("data-density") || "comfortable");
     var acc = document.documentElement.getAttribute("data-accent") || "cyan";
@@ -1039,6 +1096,9 @@ var LAZY_PAGES = {
 var _loadedPartials = {};   // page name → true once injected
 var _inflightPartials = {}; // page name → Promise in flight
 
+// A string in the page's language, for the messages this file writes itself.
+function coreT(key, vars) { return window.I18n ? I18n.t(key, vars) : key; }
+
 function loadPagePartial(page) {
   if (!LAZY_PAGES[page]) return Promise.resolve();
   if (_loadedPartials[page]) return Promise.resolve();
@@ -1090,7 +1150,11 @@ function loadPagePartial(page) {
   return p;
 }
 
+// Counts navigations, so that a page whose partial arrives late (a second link
+// was clicked meanwhile) does not take the place of the one asked for last.
+var _navSeq = 0;
 function navigateTo(page) {
+  var myNav = ++_navSeq;
   // Stop live timers when leaving live page
   if (currentPage === "live" && page !== "live") {
     if (liveTimer) {
@@ -1105,6 +1169,8 @@ function navigateTo(page) {
       clearInterval(liveLogsTimer);
       liveLogsTimer = null;
     }
+    // Its watchdog reopened the live channel 10 s later, on another page.
+    if (typeof liveStopKeepalive === "function") liveStopKeepalive();
   }
 
   // Stop dashboard /api/latest polling when leaving the dashboard
@@ -1113,6 +1179,14 @@ function navigateTo(page) {
   }
 
   loadPagePartial(page).then(function () {
+    if (myNav !== _navSeq) return;
+    if (LAZY_PAGES[page] && !document.getElementById("page-" + page)) {
+      // The page did not arrive. The hub is shown in its place, under its own
+      // address, so that the same link can be clicked again.
+      showToast(coreT("common.pageNotLoaded"), coreT("common.noConnection"), "err");
+      history.replaceState(null, "", "#settings");
+      page = "settings";
+    }
     document.querySelectorAll(".page").forEach(function (p) {
       p.classList.remove("active");
     });
@@ -1181,6 +1255,9 @@ function pageInit(page) {
       break;
     case "update":
       otaInit();
+      break;
+    case "alerts":
+      if (typeof alertsOpen === "function") alertsOpen();
       break;
     case "sensors":
       sensorsLoad();
@@ -1514,6 +1591,66 @@ function showMsg(containerId, html, autoClear) {
   }
 }
 
+// ── Pages whose form shows what the device holds ───────────────────────────
+// A form drawn from a read that failed shows defaults, and saving it writes
+// those defaults over the real settings. So a control that saves carries
+// data-needs="<what it was filled from>" and stays disabled until that read
+// has succeeded; a failed one says so at the top of the page and offers to
+// try again. `state` is "load", "ok" or "fail".
+function pageNeeds(page, need, state, retry) {
+  var root = document.getElementById("page-" + page);
+  if (!root) return;
+  root.querySelectorAll('[data-needs~="' + need + '"]').forEach(function (el) {
+    el.disabled = state !== "ok";
+  });
+  var fails = root._loadFails || (root._loadFails = {});
+  if (state === "fail") fails[need] = retry; else delete fails[need];
+  // One notice however many reads failed: trying again repeats them all.
+  var old = root.querySelector(".load-fail");
+  if (old) old.remove();
+  var need1 = Object.keys(fails)[0];
+  if (!need1) return;
+  var box = document.createElement("div");
+  box.className = "alert alert-error load-fail";
+  box.setAttribute("role", "alert");
+  box.innerHTML = '<span data-i18n="common.loadFailedNoSave"></span> ' +
+    '<button type="button" class="btn" data-i18n="common.tryAgain"></button>';
+  box.querySelector("button").addEventListener("click", fails[need1]);
+  var head = root.querySelector(".page-head");
+  if (head) head.insertAdjacentElement("afterend", box);
+  else root.insertBefore(box, root.firstChild);
+  if (window.I18n) I18n.apply(box);
+}
+
+// Read /export_settings into CFG and fill `page` from it. `fill` may return a
+// promise; the page's save buttons open only once it is done.
+function loadSettings(page, retry, fill) {
+  pageNeeds(page, "config", "load");
+  return fetchWithTimeout("/export_settings", {}, 15000)
+    .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)); })
+    .then(function (d) {
+      if (!d || d.ok === false) throw new Error((d && d.error) || "no settings");
+      CFG = d;
+      return fill(d);
+    })
+    .then(function () { pageNeeds(page, "config", "ok"); })
+    .catch(function (e) {
+      console.error("loadSettings(" + page + "):", e);
+      pageNeeds(page, "config", "fail", retry);
+    });
+}
+
+// A write's answer: the handlers report a refusal as {"ok":false} inside a
+// 200, so the HTTP status alone says nothing. Resolves with the body.
+function writeAnswer(r) {
+  return r.text().then(function (txt) {
+    var d = null;
+    try { d = JSON.parse(txt); } catch (e) {}
+    if (!r.ok || (d && d.ok === false)) throw new Error((d && d.error) || "HTTP " + r.status);
+    return d || {};
+  });
+}
+
 var PAGE_MSG_IDS = {
   settings_device: "sd-msg",
   settings_hardware: "hw-msg",
@@ -1544,6 +1681,7 @@ function settingsSave(ev, url, form, restart) {
       currentPage.replace("settings_", "") + "-msg";
   }
 
+  var bootBefore = ST && ST.boot;
   function doPost(token, isRetry) {
     var fd = new FormData(form);
     if (token) fd.append("csrf", token);
@@ -1570,10 +1708,12 @@ function settingsSave(ev, url, form, restart) {
           showMsg(
             msgIdForPage(),
             "<div class='alert alert-error'>" +
-              esc((rr && rr.error) || "Save rejected (HTTP " + xhr.status + ")") +
+              esc((rr && rr.error) || coreT("common.saveRejected", { s: xhr.status })) +
               "</div>",
             true,
           );
+        } else {
+          restartWait(bootBefore, currentPage === "settings_network");
         }
         return;
       }
@@ -1584,7 +1724,7 @@ function settingsSave(ev, url, form, restart) {
           // No full-page reload: the form already shows what was saved.
           // Confirm via toast, then re-sync the shared caches (CFG +
           // /api/status) and app chrome that other pages read from.
-          showToast("Settings saved", "ok");
+          showToast(coreT("common.settingsSaved"), "ok");
           fetchWithTimeout("/export_settings")
             .then(function (res) { return res.ok ? res.json() : Promise.reject(res.status); })
             .then(function (cfg) { CFG = cfg; })
@@ -1596,14 +1736,14 @@ function settingsSave(ev, url, form, restart) {
           showMsg(
             msgIdForPage(),
             "<div class='alert alert-error'>" +
-              esc(r.error || "Unknown error") + "</div>",
+              esc(r.error || coreT("common.saveRejected", { s: xhr.status })) + "</div>",
             true,
           );
         }
       } catch (e) {
         showMsg(
           msgIdForPage(),
-          "<div class='alert alert-error'>Malformed response from device</div>",
+          "<div class='alert alert-error'>" + esc(coreT("common.badReply")) + "</div>",
           true,
         );
       }
@@ -1612,7 +1752,7 @@ function settingsSave(ev, url, form, restart) {
       setPending(false);
       showMsg(
         msgIdForPage(),
-        "<div class='alert alert-error'>Network error — settings not saved</div>",
+        "<div class='alert alert-error'>" + esc(coreT("common.saveNetError")) + "</div>",
         true,
       );
     };
@@ -1834,35 +1974,92 @@ var Form = (function () {
 // ============================================================================
 // RESTART POPUP
 // ============================================================================
-function confirmRestart() {
+function confirmRestart() { restartDevice("/restart"); }
+
+// Restart through `url`, then wait for the device to answer again.
+function restartDevice(url) {
+  var before = ST && ST.boot;
+  restartWait(before);
+  postWithCsrf(url, { method: "POST" }, 10000)
+    .then(function (r) {
+      if (r.ok) return;
+      restartWaitStop();
+      hidePopup("restartPopup");
+      showToast(coreT("chrome.restartRefused"), "HTTP " + r.status, "err");
+    })
+    .catch(function () { /* the device went down before it answered: expected */ });
+}
+
+// The popup while the device is away. It asks /api/status until a new boot
+// answers and then loads the page again; the old one counted five seconds and
+// reloaded, which on a device that takes longer opened a dead page.
+// `before` is the boot count from before the restart, `net` true when the
+// network settings were what changed, so that the address may have too.
+var _rWait = 0, _rWaiting = false;
+function restartWaitStop() { _rWait++; _rWaiting = false; }
+// The dialog back to its question: a refused restart, or one the device never
+// came back from, leaves it on the progress view.
+function restartAsk() {
+  document.getElementById("rPopButtons").style.display = "flex";
+  document.getElementById("rPopProgress").style.display = "none";
+  var again = document.getElementById("rPopAgain");
+  if (again) again.remove();
+  var icon = document.getElementById("rPopIcon");
+  if (icon && window.Icons) icon.innerHTML = Icons.svg("refresh-cw");
+  setEl("rPopTitle", coreT("chrome.restartTitle"));
+  setEl("rPopMsg", coreT("chrome.restartMsg"));
+}
+function restartWait(before, net) {
+  var me = ++_rWait, t0 = Date.now(), wentDown = false;
+  var pop = document.getElementById("restartPopup");
+  if (!pop) return;
+  _rWaiting = true;
+  restartAsk();
+  pop.style.display = "flex";
   document.getElementById("rPopButtons").style.display = "none";
   document.getElementById("rPopProgress").style.display = "block";
-  var rIcon = document.getElementById("rPopIcon");
-  if (rIcon && window.Icons) rIcon.innerHTML = Icons.svg("clock");
-  setEl("rPopTitle", window.I18n ? I18n.t("chrome.restarting") : "Restarting…");
-  var s = 5,
-    bar = document.getElementById("rPopBar");
-  var tick = function () {
-    document.getElementById("rPopMsg").innerHTML = window.I18n
-      ? I18n.t("chrome.restartRedirecting", { s: "<strong>" + s + "</strong>" })
-      : "Redirecting in <strong>" + s + "</strong> seconds…";
-    if (bar) bar.style.width = (5 - s) * 20 + "%";
-    if (s <= 0) {
-      // /restart is CSRF-gated — use postWithCsrf so the device actually
-      // restarts instead of silently 403-ing.
-      postWithCsrf("/restart", { method: "POST" }, 10000)
-        .catch(function () { /* device is rebooting — the dropped connection is expected */ })
-        .finally(function () {
-          location.hash = homePage();
+  var icon = document.getElementById("rPopIcon");
+  if (icon && window.Icons) icon.innerHTML = Icons.svg("clock");
+  var msg = document.getElementById("rPopMsg"), bar = document.getElementById("rPopBar");
+  setEl("rPopTitle", coreT("chrome.restarting"));
+  setEl("rPopMsg", coreT(net ? "chrome.restartWaitNet" : "chrome.restartWait"));
+  if (bar) bar.style.width = "3%";
+
+  function poll() {
+    if (me !== _rWait) return;
+    var sec = (Date.now() - t0) / 1000;
+    if (bar) bar.style.width = Math.min(95, sec / RESTART_WAIT_S * 100) + "%";
+    fetchWithTimeout("/api/status", { cache: "no-store" }, 4000)
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .catch(function () { wentDown = true; return null; })
+      .then(function (d) {
+        if (me !== _rWait) return;
+        sec = (Date.now() - t0) / 1000;
+        // A new boot count is the proof. Without one: it was gone and is
+        // back, or it has answered all along well past any restart delay.
+        if (d && ((before !== undefined && d.boot !== undefined && d.boot !== before) || wentDown || sec > 25)) {
+          if (bar) bar.style.width = "100%";
           location.reload();
-        });
-    } else {
-      s--;
-      setTimeout(tick, 1000);
-    }
-  };
-  tick();
+          return;
+        }
+        if (sec < RESTART_WAIT_S) { setTimeout(poll, 1500); return; }
+        _rWaiting = false;
+        setEl("rPopTitle", coreT("chrome.restartNoAnswer"));
+        msg.textContent = coreT(net ? "chrome.restartGoneNet" : "chrome.restartGone");
+        document.getElementById("rPopProgress").style.display = "none";
+        var again = document.createElement("button");
+        again.type = "button";
+        again.id = "rPopAgain";
+        again.className = "btn primary";
+        again.textContent = coreT("common.tryAgain");
+        again.addEventListener("click", function () { again.remove(); restartWait(before, net); });
+        msg.insertAdjacentElement("afterend", again);
+        again.focus();
+      });
+  }
+  setTimeout(poll, 2500);
 }
+var RESTART_WAIT_S = 60;
 
 // Enrol every handler referenced from markup via data-click / data-change /
 // data-input / data-submit / data-error / data-backdrop-fn.  Anything not in

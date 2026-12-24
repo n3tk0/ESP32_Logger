@@ -45,8 +45,6 @@
 
 #include "../setup.h"
 
-#ifdef FEATURE_REMOTE_NODES
-
 #include <stdint.h>
 
 #include <stddef.h>
@@ -54,6 +52,21 @@
 class AsyncWebServer;
 class AsyncWebServerRequest;
 class String;
+
+/// One JSON body, however many TCP segments it arrives in — the onBody half
+/// of /api/ingest, shared with /api/nodes/* (NodeCfgApi.cpp) and
+/// /api/alerts (ApiHandlers.cpp), so it is in every build. Accumulates in
+/// `_tempObject` (with the disconnect cleaner), answers 413 past `cap` and
+/// 500 when out of memory, and returns the whole body once the last segment
+/// is in — detached from the request, so the caller deletes it. nullptr
+/// until then, and on every failure.
+String* accumulateBody(AsyncWebServerRequest* req, const uint8_t* data, size_t len,
+                       size_t index, size_t total, size_t cap);
+
+/// The onRequest half of a POST answered from its body callback.
+void answeredInBody(AsyncWebServerRequest* req);
+
+#ifdef FEATURE_REMOTE_NODES
 
 #ifndef INGEST_TOKEN
 #  define INGEST_TOKEN "change-me"
@@ -67,21 +80,9 @@ static constexpr uint32_t REMOTE_STATUS_STALE_MS = 600000UL;   // 10 minutes
 /// Registers POST /api/ingest on `server`. Call from setupWebServer().
 void registerIngestHandler(AsyncWebServer& server);
 
-/// One JSON body, however many TCP segments it arrives in — the onBody half
-/// of /api/ingest, shared with /api/nodes/* (NodeCfgApi.cpp). Accumulates in
-/// `_tempObject` (with the disconnect cleaner), answers 413 past `cap` and
-/// 500 when out of memory, and returns the whole body once the last segment
-/// is in — detached from the request, so the caller deletes it. nullptr
-/// until then, and on every failure.
-String* accumulateBody(AsyncWebServerRequest* req, const uint8_t* data, size_t len,
-                       size_t index, size_t total, size_t cap);
-
 /// Whether `req` carries the ingest token (`X-Ingest-Token` or `?token=`),
 /// compared in constant time. Also what GET /api/nodes/fw/bin checks: the
 /// image is fetched by the node, which holds the token and nothing else.
 bool ingestAuthorised(AsyncWebServerRequest* req);
-
-/// The onRequest half of a POST answered from its body callback.
-void answeredInBody(AsyncWebServerRequest* req);
 
 #endif  // FEATURE_REMOTE_NODES

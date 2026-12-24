@@ -387,7 +387,7 @@
       refBtn.disabled = true;
       refBtn.classList.add("busy");
       // Sparklines are drawn once per card; forget that so they refetch too.
-      _ovSparkCache = {};
+      _sparkCache = {};
       [].forEach.call(document.querySelectorAll("#page-overview svg.metric-spark-bg"), function (svg) { svg.dataset.drawnFor = ""; });
       populateOverview(true).then(function () {
         refBtn.disabled = false;
@@ -495,9 +495,10 @@
     var map = {};
     items.forEach(function (it) {
       if (!it) return;
-      if (!map[it.id]) map[it.id] = { id: it.id, type: it.type || "", readings: {}, units: {} };
+      if (!map[it.id]) map[it.id] = { id: it.id, type: it.type || "", readings: {}, units: {}, late: {} };
       map[it.id].readings[it.metric] = it.value;
       map[it.id].units[it.metric] = it.unit;
+      if (it.q === 3) map[it.id].late[it.metric] = 1;   // QUALITY_ERROR: failed, or a node gone quiet
     });
     return Object.keys(map).map(function (k) { return map[k]; });
   }
@@ -556,7 +557,15 @@
         ovFillSensorList();
         // Update subtitle now that we know the real sensor count
         var sub = document.getElementById("ov-sub");
-        if (sub) sub.textContent = ieT(sensors.length === 1 ? "iotExt.overviewSubCount" : "iotExt.overviewSubCountPlural", { n: sensors.length });
+        var on = sensors.filter(function (s) { return s && s.status !== "disabled"; });
+        var bad = on.filter(function (s) { return s.status === "error" || s.status === "err"; }).length;
+        if (sub) {
+          sub.textContent = ieT(on.length - bad === 1 ? "iotExt.overviewSubCount" : "iotExt.overviewSubCountPlural", { n: on.length - bad }) +
+            (bad ? " · " + ieT("iotExt.overviewSubBad", { n: bad }) : "");
+        }
+        // Which readings are current depends on the list; the widgets may
+        // have been filled before it came.
+        if (bad && _overviewLastData) _applyOverviewData(_overviewLastData);
       })
       .catch(function () {
         var grid = document.getElementById("health-grid");
@@ -583,77 +592,9 @@
     _ovFetchSpark(svg, sensorId, metric);
   }
 
-  // Series asked for in this turn, sent together on the next one.
-  var _ovSparkBatch = null;
-  var OV_SPARK_BATCH_MAX = 12;   // the device's limit per request
-  function _ovSparkSeries(sensorId, metric, from, now) {
-    if (!_ovSparkBatch) {
-      _ovSparkBatch = { from: from, to: now, items: [] };
-      setTimeout(_ovSparkFlush, 0);
-    }
-    var b = _ovSparkBatch;
-    return new Promise(function (resolve, reject) {
-      b.items.push({ sensor: sensorId, metric: metric, resolve: resolve, reject: reject });
-    });
-  }
-  function _ovSparkFlush() {
-    var b = _ovSparkBatch;
-    _ovSparkBatch = null;
-    if (!b) return;
-    for (var i = 0; i < b.items.length; i += OV_SPARK_BATCH_MAX) {
-      _ovSparkSend(b.from, b.to, b.items.slice(i, i + OV_SPARK_BATCH_MAX));
-    }
-  }
-  function _ovSparkSend(from, to, items) {
-    var s = items.map(function (it) {
-      return encodeURIComponent(it.sensor) + ":" + encodeURIComponent(it.metric);
-    }).join(",");
-    fetchWithTimeout("/api/sparks?s=" + s + "&from=" + from + "&to=" + to + "&limit=40", {}, 8000)
-      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
-      .then(function (res) {
-        var by = {};
-        (res && Array.isArray(res.series) ? res.series : []).forEach(function (se) {
-          by[se.sensor + "::" + se.metric] = se.v;
-        });
-        items.forEach(function (it) {
-          var v = by[it.sensor + "::" + it.metric];
-          // A series left out of the answer is one whose name the device
-          // will not echo (a space, a letter outside ASCII): that one asks
-          // /api/data on its own, as every card did before.
-          if (!Array.isArray(v)) {
-            fetchWithTimeout("/api/data?sensor=" + encodeURIComponent(it.sensor) +
-                "&metric=" + encodeURIComponent(it.metric) + "&from=" + from + "&to=" + to +
-                "&agg=raw&mode=lttb&limit=40", {}, 8000)
-              .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
-              .then(it.resolve, it.reject);
-            return;
-          }
-          // The shape the drawing below reads, as /api/data gives it.
-          it.resolve({ data: v.map(function (x) { return { v: x }; }) });
-        });
-      })
-      .catch(function (e) { items.forEach(function (it) { it.reject(e); }); });
-  }
-
-  // The last answer per sensor::metric, reused for a minute. The deck is
-  // drawn more than once while the page loads (the sensor list arriving
-  // re-renders it), and every drawing made new <svg>s that asked the device
-  // for the same hour again.
-  var _ovSparkCache = {};
-  var OV_SPARK_REUSE_MS = 60000;
-
   function _ovFetchSpark(svg, sensorId, metric) {
     var key = sensorId + "::" + metric;
-    var hit = _ovSparkCache[key];
-    var now = Math.floor(Date.now() / 1000), from = now - 3600;
-    var got = (hit && Date.now() - hit.at < OV_SPARK_REUSE_MS)
-      ? hit.p
-      : _ovSparkSeries(sensorId, metric, from, now);
-    if (got !== (hit && hit.p)) {
-      _ovSparkCache[key] = { at: Date.now(), p: got };
-      got.catch(function () { if (_ovSparkCache[key] && _ovSparkCache[key].p === got) delete _ovSparkCache[key]; });
-    }
-    return got
+    return sparkSeries(sensorId, metric)
       .then(function (res) {
         if (!res || !Array.isArray(res.data) || res.data.length < 2) return;
         var min = Infinity, max = -Infinity, ys = [];
@@ -742,6 +683,14 @@
     outdoor:     ["rain_total", "rain", "wind_speed", "wind"],
   };
 
+  // Whether a reading is a current one: not marked bad, and not the last
+  // value a sensor gave before it began to fail.
+  function _ovLive(s, metric) {
+    if (s.late && s.late[metric]) return false;
+    var info = (_overviewSensorList || []).filter(function (x) { return x && x.id === s.id; })[0];
+    return !info || (info.status !== "error" && info.status !== "err" && info.status !== "disabled");
+  }
+
   // The sensor a widget shows: the one assigned to it (null while that one
   // is not reporting, rather than another in its place), else the one that
   // reports the most of its metrics, the first of those on a tie (a BME280
@@ -756,7 +705,10 @@
     var names = OV_WIDGET_METRICS[id];
     data.forEach(function (s) {
       var n = 0;
-      for (var i = 0; i < names.length; i++) if (_ovMetric(s, [names[i]]) !== undefined) n++;
+      // One that is reporting now goes before any that has stopped.
+      for (var i = 0; i < names.length; i++) {
+        if (_ovMetric(s, [names[i]]) !== undefined) n += _ovLive(s, names[i]) ? 100 : 1;
+      }
       if (n > best) { best = n; found = s; }
     });
     return found;
@@ -806,7 +758,7 @@
     var from = function (s, metrics) {
       for (var j = 0; j < metrics.length; j++) {
         var v = s.readings[metrics[j]];
-        if (typeof v === "number" && isFinite(v)) return { metric: metrics[j], value: v };
+        if (typeof v === "number" && isFinite(v) && _ovLive(s, metrics[j])) return { metric: metrics[j], value: v };
       }
       return null;
     };
@@ -964,25 +916,19 @@
     var feed = document.getElementById("ov-alert-feed");
     if (!feed) return;
 
-    // Use already-loaded cache if available; otherwise fetch from /api/alerts
-    var history = _alertsData && _alertsData.history;
+    // What was read within the last minute, else asked for again: kept for
+    // good, an alert that fired after the page load never showed here.
+    var history = _alertsData && Date.now() - _alertsAt < 60000 && _alertsData.history;
     if (history) {
       _renderOverviewAlertFeed(feed, history);
     } else {
-      _fetchAlerts()
-        .then(function (data) {
-          if (data) {
-            _alertsData = data;
-            _renderOverviewAlertFeed(feed, data.history || []);
-          }
-        })
-        .catch(function () {});
+      _fetchAlerts().then(_alertsShow).catch(function () {});
     }
   }
 
   function _renderOverviewAlertFeed(feed, history) {
     if (!history || !history.length) {
-      feed.innerHTML = '<div class="empty" style="padding:20px"><span class="empty-title">No recent alerts</span></div>';
+      feed.innerHTML = '<div class="empty" style="padding:20px"><span class="empty-title">' + esc(ieT("iotExt.noAlerts")) + '</span></div>';
       return;
     }
     // Newest first, capped at 5 rows
@@ -1198,6 +1144,7 @@
   // a render(), populated by ID after every deck render.
   var _alertsDeck = null;
   var _alertsData = null;   // cached /api/alerts payload
+  var _alertsAt = 0;        // when it was read
 
   var ALERTS_REGISTRY = {
     kpiRules: {
@@ -1305,6 +1252,7 @@
 
     _bindAlertsFilter();
     _loadAlertsData();
+    _alertPollStart();
   }
 
   function _bindAlertsFilter() {
@@ -1322,33 +1270,67 @@
 
   // GET /api/alerts, one request for every caller while it is in flight: the
   // Alerts page (built with the others at load) and the Overview's feed both
-  // ask for it during the same page load. Rejects with the status on non-ok.
+  // ask for it during the same page load.
   var _alertsInflight = null;
   function _fetchAlerts() {
     if (_alertsInflight) return _alertsInflight;
     var p = _alertsInflight = fetchWithTimeout("/api/alerts", {}, 15000)
-      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); });
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)); })
+      .then(function (d) {
+        // "busy" comes as a 200 with an empty rule list. Taken for the real
+        // one, the next save would have written that emptiness back.
+        if (!d || d.ok === false || !Array.isArray(d.rules)) throw new Error((d && d.error) || "no rules");
+        return d;
+      });
     p.then(clear, clear);
     function clear() { if (_alertsInflight === p) _alertsInflight = null; }
     return p;
   }
 
   // Fetch GET /api/alerts and render rules + history from real firmware data.
-  function _loadAlertsData() {
-    _fetchAlerts()
+  // `quiet`: a read behind the scenes, which leaves the page as it is if it
+  // fails, or while a control in the list has the focus.
+  function _loadAlertsData(quiet) {
+    return _fetchAlerts()
       .then(function (data) {
-        _alertsData = data;
-        _renderAlertRules(data.rules  || []);
-        _renderAlertHistory(data.history || []);
+        _alertsAt = Date.now();
+        var rc = document.getElementById("al-rules");
+        if (quiet && rc && rc.contains(document.activeElement)) {
+          _alertsData = data;
+          _alertBadges(data.rules);
+          return;
+        }
+        _alertsShow(data);
       })
       .catch(function (err) {
-        var msg = '<div class="empty" style="padding:24px"><span class="empty-title">Failed to load alerts (' + esc(String(err)) + ')</span></div>';
+        if (quiet) return;
+        var msg = '<div class="empty" style="padding:24px"><span class="empty-title">' +
+          esc(ieT("iotExt.alertsNotLoaded")) + '</span><div class="empty-sub">' + esc((err && err.message) || err) +
+          '</div><button type="button" class="btn" data-click="alReload">' + esc(ieT("common.tryAgain")) + '</button></div>';
         var rc = document.getElementById("al-rules");
         var hc = document.getElementById("al-history");
         if (rc) rc.innerHTML = msg;
         if (hc) hc.innerHTML = msg;
       });
   }
+
+  // Take `data` as the current rules and history, and show it everywhere.
+  function _alertsShow(data) {
+    _alertsData = data;
+    _alertsAt = Date.now();
+    _alertBadges(data.rules || []);
+    _renderAlertRules(data.rules || []);
+    _renderAlertHistory(data.history || []);
+    var feed = document.getElementById("ov-alert-feed");
+    if (feed) _renderOverviewAlertFeed(feed, data.history || []);
+    var fi = document.getElementById("al-filter");
+    if (fi && fi.value) fi.dispatchEvent(new Event("input"));
+  }
+
+  // core.js calls this on entering the page, which is built once at load.
+  window.alertsOpen = function () {
+    if (_alertsDeck && Date.now() - _alertsAt > 5000) _loadAlertsData(!!_alertsData);
+  };
 
   // Render the rules list from API data and update KPI counters.
   function _renderAlertRules(rules) {
@@ -1372,8 +1354,8 @@
 
     rc.innerHTML = rules.map(function (r) {
       var isSnoozed = r.snooze_until && r.snooze_until > nowTs;
-      var isFiring  = r.firing && !isSnoozed;
-      var state     = isSnoozed ? "snoozed" : (isFiring ? "firing" : "armed");
+      var isFiring  = r.enabled && r.firing && !isSnoozed;
+      var state     = !r.enabled ? "off" : isSnoozed ? "snoozed" : (isFiring ? "firing" : "armed");
       if (isFiring)  firing++;
       if (isSnoozed) snoozed++;
 
@@ -1392,17 +1374,29 @@
       // announcement per row ("Rule X · firing") instead of reading the
       // state dot, the title, the expression, and the meta column
       // separately as disconnected fragments.
-      var ariaLabel = (r.name || r.id || ieT("iotExt.rule")) + " · " + state;
+      var ariaLabel = (r.name || r.id || ieT("iotExt.rule")) + " · " + ieT("iotExt.state_" + state);
+      var idArg = esc(JSON.stringify([r.id || ""]));
+      var snooze = isSnoozed
+        ? '<button class="btn-mini" data-click="alWakeRule" data-args="' + idArg + '" title="' + esc(ieT("iotExt.endSnooze")) +
+          '" aria-label="' + esc(ieT("iotExt.endSnooze")) + '"><span data-icon="bell-ring"></span></button>'
+        : '<select class="ar-snooze" data-snooze="' + esc(r.id || "") + '" aria-label="' + esc(ieT("iotExt.snooze")) + '"' +
+          (r.enabled ? "" : " disabled") + '><option value="">' + esc(ieT("iotExt.snooze")) + '</option>' +
+          [1, 8, 24].map(function (h) {
+            return '<option value="' + h + '">' + esc(ieT("iotExt.snoozeHours", { n: h })) + '</option>';
+          }).join("") + '</select>';
       return '<div class="alert-rule ' + state + '" role="group" ' +
               'aria-label="' + esc(ariaLabel) + '" data-id="' + esc(r.id || "") + '">' +
         '<span class="ar-state" aria-hidden="true"></span>' +
         '<div><div class="ar-name">' + esc(r.name || r.id || ieT("iotExt.rule")) + '</div>' +
           '<div class="ar-expr">' + expr + '</div></div>' +
         '<div class="ar-meta">' +
-          '<span class="ar-last">' + lastFired + '</span>' +
+          '<span class="ar-last">' + esc(isSnoozed ? ieT("iotExt.snoozedUntil", { t: _clock(r.snooze_until) }) : lastFired) + '</span>' +
         '</div>' +
-        '<div class="ar-actions">' + acts +
-          '<button class="btn-mini" aria-label="' + esc(ieT("iotExt.editRule")) + '"><span data-icon="pencil"></span></button>' +
+        '<div class="ar-actions">' + acts + snooze +
+          '<button class="btn-mini" data-click="alEditRule" data-args="' + idArg + '" title="' + esc(ieT("iotExt.editRule")) +
+            '" aria-label="' + esc(ieT("iotExt.editRule")) + '"><span data-icon="pencil"></span></button>' +
+          '<button class="btn-mini warn" data-click="alDeleteRule" data-args="' + idArg + '" title="' + esc(ieT("iotExt.deleteRule")) +
+            '" aria-label="' + esc(ieT("iotExt.deleteRule")) + '"><span data-icon="trash-2"></span></button>' +
           '<label class="switch" style="margin-left:4px" title="' + esc((r.enabled ? ieT("iotExt.disableRule") : ieT("iotExt.enableRule"))) + '">' +
             '<input type="checkbox"' + (r.enabled ? " checked" : "") + ' data-rule-id="' + esc(r.id || "") + '"/>' +
             '<span></span></label>' +
@@ -1410,42 +1404,24 @@
       '</div>';
     }).join("");
 
-    // Wire toggle checkboxes to POST /api/alerts with the updated rule.
-    // Uses the cached _alertsData (filled by _loadAlertsData) instead of
-    // re-fetching the whole config before posting it back — halves the
-    // round-trips on every toggle.
     rc.querySelectorAll('input[data-rule-id]').forEach(function (cb) {
       cb.addEventListener("change", function () {
-        var ruleId = cb.dataset.ruleId;
-        if (!_alertsData) { cb.checked = !cb.checked; return; }
-        // Mutate the cache so subsequent toggles + the next re-render see
-        // the new state without another GET.
-        (_alertsData.rules || []).forEach(function (rule) {
-          if (rule.id === ruleId) rule.enabled = cb.checked;
+        var ruleId = cb.dataset.ruleId, on = cb.checked;
+        cb.disabled = true;
+        _editRules(function (rules) {
+          var r = _ruleById(rules, ruleId);
+          if (r) r.enabled = on;
+        }).catch(function (e) {
+          cb.disabled = false;
+          cb.checked = !on;
+          _ruleSaveFailed(e);
         });
-        getCsrfToken().then(function (token) {
-          var url = "/api/alerts" + (token ? "?csrf=" + encodeURIComponent(token) : "");
-          // Send only the rules array — the backend's fromJson() reads
-          // doc["rules"] and ignores everything else, so we save bandwidth
-          // and memory on the ESP by stripping the (potentially large)
-          // history feed (gemini review PR #108).
-          return fetchWithTimeout(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ rules: _alertsData.rules }),
-          }, 30000);
-        }).then(function (r) {
-          if (r && r.status === 403) {
-            window.__csrfToken = null;
-            throw new Error("CSRF token rejected — refresh page");
-          }
-        }).catch(function () {
-          // Revert the optimistic mutation on failure
-          (_alertsData.rules || []).forEach(function (rule) {
-            if (rule.id === ruleId) rule.enabled = !cb.checked;
-          });
-          cb.checked = !cb.checked;
-        });
+      });
+    });
+    rc.querySelectorAll('select[data-snooze]').forEach(function (sel) {
+      sel.addEventListener("change", function () {
+        _snoozeRule(sel.dataset.snooze, +sel.value || 0);
+        sel.value = "";
       });
     });
 
@@ -1456,17 +1432,20 @@
     setEl("al-snoozed", snoozed);
     setEl("al-rule-d",  ieT("iotExt.acrossSensors"));
 
-    var badge = document.getElementById("alerts-badge");
-    if (badge) {
-      badge.textContent = firing || "";
-      badge.style.display = firing ? "" : "none";
-    }
-    // Keep the topbar bell badge in sync
-    var tbadge = document.getElementById("topbar-alert-badge");
-    if (tbadge) {
-      tbadge.textContent = firing || "0";
-      tbadge.style.display = firing ? "" : "none";
-    }
+  }
+
+  // The sidebar's and the bell's count of rules firing now.
+  function _alertBadges(rules) {
+    var nowTs = Math.floor(Date.now() / 1000);
+    var firing = rules.filter(function (r) {
+      return r && r.enabled && r.firing && !(r.snooze_until > nowTs);
+    }).length;
+    ["alerts-badge", "topbar-alert-badge"].forEach(function (id) {
+      var b = document.getElementById(id);
+      if (!b) return;
+      b.textContent = firing || "";
+      b.style.display = firing ? "" : "none";
+    });
   }
 
   // Render the history feed from API data and update the "Last 24 h" KPI.
@@ -1508,8 +1487,13 @@
   }
   function _ruleModalEsc(e) { if (e.key === "Escape") _ruleModalClose(); }
 
-  function alNewRule() {
-    if (_alertsData && (_alertsData.rules || []).length >= ALERT_MAX_RULES) {
+  function alNewRule() { _ruleModalOpen(null); }
+
+  // The editor for a new rule, or for `rule`.
+  function _ruleModalOpen(rule) {
+    var expr = (rule && rule.expr) || {};
+    var title = ieT(rule ? "iotExt.editRule" : "iotExt.newRule");
+    if (!rule && _alertsData && (_alertsData.rules || []).length >= ALERT_MAX_RULES) {
       showToast(ieT("iotExt.ruleLimitReached"), ieT("iotExt.ruleLimitReachedMsg", { n: ALERT_MAX_RULES }), "warn");
       return;
     }
@@ -1517,10 +1501,11 @@
     var ov = document.createElement("div");
     ov.className = "popup-overlay active";
     ov.id = "rule-modal";
+    if (rule) ov.dataset.ruleId = rule.id;
     ov.innerHTML =
-      '<div class="popup-content" style="width:min(480px,92vw)" role="dialog" aria-modal="true" aria-label="' + esc(ieT("iotExt.newRuleAria")) + '">' +
+      '<div class="popup-content" style="width:min(480px,92vw)" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">' +
-          '<div style="font-weight:600;display:flex;align-items:center;gap:8px"><span data-icon="bell-plus"></span> ' + esc(ieT("iotExt.newRule")) + '</div>' +
+          '<div style="font-weight:600;display:flex;align-items:center;gap:8px"><span data-icon="' + (rule ? "pencil" : "bell-plus") + '"></span> ' + esc(title) + '</div>' +
           '<button type="button" class="btn-mini" id="rule-cancel-x" aria-label="' + esc(ieT("common.close")) + '"><span data-icon="x"></span></button>' +
         '</div>' +
         '<div class="form-grid">' +
@@ -1539,7 +1524,7 @@
         '</div>' +
         '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">' +
           '<button type="button" class="btn" id="rule-cancel">' + esc(ieT("common.cancel")) + '</button>' +
-          '<button type="button" class="btn primary" id="rule-save"><span data-icon="check"></span> ' + esc(ieT("iotExt.createRule")) + '</button>' +
+          '<button type="button" class="btn primary" id="rule-save"><span data-icon="check"></span> ' + esc(ieT(rule ? "common.save" : "iotExt.createRule")) + '</button>' +
         '</div>' +
       '</div>';
     document.body.appendChild(ov);
@@ -1553,22 +1538,50 @@
     var sensorSel = document.getElementById("rule-sensor");
     var metricSel = document.getElementById("rule-metric");
     var sensorsCache = [];
+    // The metrics of the chosen sensor. A rule's own metric stays on offer
+    // even if the sensor is gone or has not reported it since the restart.
+    function fillMetrics(keep) {
+      var s = sensorsCache.filter(function (x) { return x.id === sensorSel.value; })[0];
+      var list = ((s && s.metrics) || []).slice();
+      if (keep && list.indexOf(keep) === -1) list.unshift(keep);
+      metricSel.innerHTML = list.length
+        ? list.map(function (m) { return '<option value="' + esc(m) + '">' + esc(ovMetricLabel(m)) + '</option>'; }).join("")
+        : '<option value="">' + esc(ieT("iotExt.metricPlaceholder")) + '</option>';
+      if (keep) metricSel.value = keep;
+    }
+    function keepSensor() {
+      if (!expr.sensor) return;
+      if (!sensorsCache.some(function (s) { return s.id === expr.sensor; })) {
+        sensorSel.insertAdjacentHTML("beforeend", '<option value="' + esc(expr.sensor) + '">' + esc(expr.sensor) + '</option>');
+      }
+      sensorSel.value = expr.sensor;
+      fillMetrics(expr.metric);
+    }
+    if (rule) {
+      document.getElementById("rule-name").value = rule.name || "";
+      document.getElementById("rule-op").value = expr.op || ">";
+      document.getElementById("rule-value").value = expr.value;
+      document.getElementById("rule-duration").value = expr.duration_s || 0;
+      document.getElementById("rule-act-toast").checked = (rule.actions || []).indexOf("toast") !== -1;
+      document.getElementById("rule-act-mqtt").checked = (rule.actions || []).indexOf("mqtt") !== -1;
+    }
+    document.getElementById("rule-name").focus();
+    // Off until the sensor list is in: before that a rule has no sensor yet.
+    var saveBtn = document.getElementById("rule-save");
+    saveBtn.disabled = true;
     getSensors().then(function (d) {
       sensorsCache = (d && d.sensors) || [];
       sensorSel.innerHTML = '<option value="">' + esc(ieT("iotExt.sensorPlaceholder")) + '</option>' + sensorsCache.map(function (s) {
         return '<option value="' + esc(s.id) + '">' + esc(s.name || s.id) + '</option>';
       }).join("");
+      keepSensor();
     }).catch(function () {
       sensorSel.innerHTML = '<option value="">' + esc(ieT("iotExt.sensorsFailedToLoad")) + '</option>';
-    });
-    sensorSel.addEventListener("change", function () {
-      var s = sensorsCache.filter(function (x) { return x.id === sensorSel.value; })[0];
-      metricSel.innerHTML = (s && s.metrics && s.metrics.length)
-        ? s.metrics.map(function (m) { return '<option value="' + esc(m) + '">' + esc(m) + '</option>'; }).join("")
-        : '<option value="">' + esc(ieT("iotExt.metricPlaceholder")) + '</option>';
-    });
+      keepSensor();
+    }).then(function () { saveBtn.disabled = false; });
+    sensorSel.addEventListener("change", function () { fillMetrics(); });
 
-    document.getElementById("rule-save").addEventListener("click", _ruleModalSave);
+    saveBtn.addEventListener("click", _ruleModalSave);
   }
 
   function _ruleModalSave() {
@@ -1599,14 +1612,10 @@
     if (mqttEl && mqttEl.checked)   actions.push("mqtt");
     if (!actions.length) actions = ["toast"];   // matches the firmware default
 
-    // id must fit the firmware's 16-char field: short slug + base36 suffix
-    var slug = (name || metric).toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 9);
-    var id = (slug || "rule") + "_" + Date.now().toString(36).slice(-5);
-
-    var rule = {
-      id: id,
-      name: name || (sensor + "." + metric + " " + op + " " + valStr),
-      enabled: true, snooze_until: 0,
+    var ov = document.getElementById("rule-modal");
+    var editId = ov && ov.dataset.ruleId;
+    var fields = {
+      name: _utf8Clip(name || (sensor + "." + metric + " " + op + " " + valStr), RULE_NAME_BYTES),
       expr: { sensor: sensor, metric: metric, op: op, value: +valStr, duration_s: dur },
       actions: actions,
     };
@@ -1614,43 +1623,162 @@
     var btn = document.getElementById("rule-save");
     if (btn) btn.disabled = true;
 
-    // Non-ok GET must throw — a parseable error body ({ok:false,...}) would
-    // otherwise be treated as the rules doc and the POST below would replace
-    // the device's entire rule set with just the new rule.
-    (_alertsData ? Promise.resolve(_alertsData)
-                 : _fetchAlerts().catch(function (st) {
-                     throw (st instanceof Error) ? st : new Error("HTTP " + st);
-                   }))
-      .then(function (data) {
-        _alertsData = data || { rules: [], history: [] };
-        _alertsData.rules = _alertsData.rules || [];
-        if (_alertsData.rules.length >= ALERT_MAX_RULES) throw new Error(ieT("iotExt.ruleLimitReachedShort", { n: ALERT_MAX_RULES }));
-        _alertsData.rules.push(rule);
-        return getCsrfToken();
-      })
-      .then(function (token) {
-        var url = "/api/alerts" + (token ? "?csrf=" + encodeURIComponent(token) : "");
-        return fetchWithTimeout(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ rules: _alertsData.rules }),
-        }, 30000);
-      })
-      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-      .then(function (res) {
-        if (!res.ok) throw new Error(res.error || "save failed");
+    _editRules(function (rules) {
+      if (editId) {
+        var r = _ruleById(rules, editId);
+        if (!r) throw new Error(ieT("iotExt.ruleGone"));
+        r.name = fields.name; r.expr = fields.expr; r.actions = fields.actions;
+        return;
+      }
+      if (rules.length >= ALERT_MAX_RULES) throw new Error(ieT("iotExt.ruleLimitReachedShort", { n: ALERT_MAX_RULES }));
+      // id must fit the firmware's 23 bytes: short slug + base36 suffix
+      var slug = (name || metric).toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 9);
+      rules.push({
+        id: (slug || "rule") + "_" + Date.now().toString(36).slice(-5),
+        name: fields.name, enabled: true, snooze_until: 0,
+        expr: fields.expr, actions: fields.actions,
+      });
+    })
+      .then(function () {
         _ruleModalClose();
-        _renderAlertRules(_alertsData.rules);
-        showToast(ieT("iotExt.ruleCreated"), rule.name, "ok");
+        showToast(ieT(editId ? "iotExt.ruleSaved" : "iotExt.ruleCreated"), fields.name, "ok");
       })
       .catch(function (e) {
-        // Roll back the optimistic append so a retry doesn't duplicate
-        if (_alertsData && _alertsData.rules) {
-          _alertsData.rules = _alertsData.rules.filter(function (r2) { return r2.id !== rule.id; });
-        }
         if (btn) btn.disabled = false;
-        showToast(ieT("iotExt.saveFailed"), (e && e.message) || ieT("iotExt.couldNotReachDevice"), "err");
+        _ruleSaveFailed(e);
       });
+  }
+
+  // Cut to what the firmware's field holds, whole characters only: it cuts by
+  // bytes, and a Cyrillic letter takes two.
+  var RULE_NAME_BYTES = 47;
+  function _utf8Clip(str, max) {
+    var out = "", n = 0;
+    Array.from(str).forEach(function (ch) {
+      n += unescape(encodeURIComponent(ch)).length;
+      if (n <= max) out += ch;
+    });
+    return out;
+  }
+
+  // ── Changing rules ─────────────────────────────────────────────────────────
+  function _ruleById(rules, id) {
+    return rules.filter(function (r) { return r && r.id === id; })[0] || null;
+  }
+
+  function _ruleSaveFailed(e) {
+    showToast(ieT("iotExt.saveFailed"), (e && e.message) || ieT("iotExt.couldNotReachDevice"), "err");
+  }
+
+  // The firmware replaces the whole rule list with what is posted, so every
+  // change starts from the list as the device holds it now, never from what
+  // this tab read a while ago (another tab or phone may have added a rule).
+  // `change` edits the array in place, or throws to call the save off. What
+  // the page shows follows only once the device has said yes.
+  function _editRules(change) {
+    return _fetchAlerts().then(function (data) {
+      var rules = JSON.parse(JSON.stringify(data.rules || []));
+      change(rules);
+      var body = rules.map(function (r) {      // settings only, not the live state
+        return { id: r.id, name: r.name, enabled: !!r.enabled, snooze_until: r.snooze_until || 0,
+                 expr: r.expr, actions: r.actions };
+      });
+      return postWithCsrf("/api/alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rules: body }),
+      }, 30000).then(writeAnswer).then(function () {
+        _alertsShow({ rules: rules, history: data.history || [] });
+      });
+    });
+  }
+
+  function alEditRule(id) {
+    var rule = _alertsData && _ruleById(_alertsData.rules || [], id);
+    if (rule) _ruleModalOpen(rule);
+  }
+
+  function alDeleteRule(id) {
+    var rule = _alertsData && _ruleById(_alertsData.rules || [], id);
+    if (!rule || !confirm(ieT("iotExt.confirmDeleteRule", { name: rule.name || rule.id }))) return;
+    _editRules(function (rules) {
+      for (var i = rules.length; i--; ) if (rules[i].id === id) rules.splice(i, 1);
+    })
+      .then(function () { showToast(ieT("iotExt.ruleDeleted"), rule.name || rule.id, "ok"); })
+      .catch(_ruleSaveFailed);
+  }
+
+  // Quiet for `hours`; 0 ends a snooze.
+  function _snoozeRule(id, hours) {
+    var until = hours > 0 ? Math.floor(Date.now() / 1000) + hours * 3600 : 0;
+    return postWithCsrf("/api/alerts/snooze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rule_id: id, until_ts: until }),
+    }, 15000).then(writeAnswer).then(function () {
+      var rule = _alertsData && _ruleById(_alertsData.rules || [], id);
+      if (rule) { rule.snooze_until = until; rule.firing = false; }
+      if (_alertsData) _alertsShow(_alertsData);
+      showToast(until ? ieT("iotExt.snoozedUntil", { t: _clock(until) }) : ieT("iotExt.snoozeEnded"),
+                (rule && rule.name) || id, "ok");
+    }).catch(_ruleSaveFailed);
+  }
+  function alWakeRule(id) { _snoozeRule(id, 0); }
+
+  function _clock(ts) {
+    var d = new Date(ts * 1000), two = function (n) { return (n < 10 ? "0" : "") + n; };
+    var t = two(d.getHours()) + ":" + two(d.getMinutes());
+    return d.toDateString() === new Date().toDateString() ? t : two(d.getDate()) + "." + two(d.getMonth() + 1) + " " + t;
+  }
+
+  // ── Alerts in the browser ──────────────────────────────────────────────────
+  // A rule with the browser action leaves a notice on the device, which hands
+  // each one out once (GET /api/alerts/toasts). Asked for while a page is in
+  // view and only if some rule has that action: with no such rule nothing is
+  // sent to the device.
+  var ALERT_POLL_MS = 30000;
+  var _alertPollTimer = null;
+  function _alertPollStart() {
+    if (!_alertPollTimer) _alertPollTimer = setInterval(_alertPoll, ALERT_POLL_MS);
+  }
+  function _alertPoll() {
+    if (document.hidden || root.dataset.mode === "legacy") return;
+    // The first read failed (a busy device answers 503): ask again, or the
+    // bell and the notices would stay off until the page is reloaded.
+    if (!_alertsData) { _loadAlertsData(true); return; }
+    var live = (_alertsData.rules || []).filter(function (r) { return r && r.enabled; });
+    var wants = live.some(function (r) { return (r.actions || []).indexOf("toast") !== -1; });
+    var old = Date.now() - _alertsAt > 2 * ALERT_POLL_MS - 1000;
+    var shown = typeof currentPage !== "undefined" && currentPage === "alerts";
+    var firing = live.some(function (r) { return r.firing; });
+    (wants ? fetchWithTimeout("/api/alerts/toasts", {}, 10000)
+               .then(function (r) { return r.ok ? r.json() : []; })
+           : Promise.resolve([]))
+      .then(function (list) {
+        list = Array.isArray(list) ? list : [];
+        // What piled up while no page was open: the newest three, and a count.
+        var newest = list.slice(-3);
+        if (list.length > newest.length) {
+          showToast(ieT("iotExt.moreAlerts", { n: list.length - newest.length }), ieT("iotExt.moreAlertsHint"), "warn");
+        }
+        newest.forEach(function (a) {
+          showToast(a.name || a.rule_id, _alertValueText(a.rule_id, a.value) + " · " + _relTime(a.ts), "warn");
+        });
+        // The page and the badges follow: at once after an alert, and once a
+        // minute while there is a state on show that may have ended.
+        if (list.length || (old && (shown || firing))) return _loadAlertsData(true);
+      })
+      .catch(function () {});
+  }
+
+  // A rule's reading as text: "31.2 °C" when the rule is known, else the number.
+  function _alertValueText(ruleId, value) {
+    var rule = _alertsData && _ruleById(_alertsData.rules || [], ruleId);
+    var m = rule && rule.expr && rule.expr.metric;
+    if (value === undefined || value === null) return "";
+    if (!m) return String(Math.round(value * 100) / 100);
+    var u = ovUnit(m, "");
+    return ovFmtValue(m, value) + (u ? " " + u : "");
   }
 
   // An alert history entry's outcome ("fired") in the page's language; the
@@ -2338,7 +2466,8 @@
     // whole document to /save_platform via postWithCsrf (handles the csrf token
     // + 403 retry, same as pcfgSave()).
     fetchWithTimeout("/api/platform_config", {}, 15000)
-      .then(function (r) { return r.ok ? r.json() : null; })
+      // 404: a device with no such file yet, which starts from the default.
+      .then(function (r) { return r.ok ? r.json() : r.status === 404 ? JSON.parse(JSON.stringify(_PCFG_DEFAULT)) : null; })
       .then(function (cfg) {
         if (!cfg || typeof cfg !== "object") throw new Error("platform config unavailable");
         if (!Array.isArray(cfg.sensors)) cfg.sensors = [];
@@ -2395,7 +2524,9 @@
   }
 
   // Register openWizard / closeWizard in the handler registry
-  registerHandlers({ openSensorWizard: openWizard, clAddSensor: openWizard, alNewRule: alNewRule });
+  registerHandlers({ openSensorWizard: openWizard, clAddSensor: openWizard, alNewRule: alNewRule,
+    alEditRule: alEditRule, alDeleteRule: alDeleteRule, alWakeRule: alWakeRule,
+    alReload: function () { _loadAlertsData(); } });
 
   // ─── Keyboard shortcuts for new pages (G O / G A) ─────────────────────────
   // core.js already handles G+D/L/S/F/C/U. We hook the same keydown so the

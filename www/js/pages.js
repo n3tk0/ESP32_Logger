@@ -445,7 +445,9 @@ function dbLoadData() {
 
 // Matches original: function applyFilters()
 function dbApplyFilters() {
-  if (!dbRawData) {
+  // null = not read yet. An empty file is read ("" has no rows to show), and
+  // asking for it again here never ended.
+  if (dbRawData === null) {
     dbLoadData();
     return;
   }
@@ -769,16 +771,19 @@ function filesRender() {
     list.style.transition = "opacity 0.15s ease";
   }
 
-  fetch(
+  var askedFor = currentFilesStorage + ":" + currentFilesDir;
+  fetchWithTimeout(
     "/api/filelist?storage=" +
       currentFilesStorage +
       "&dir=" +
       encodeURIComponent(currentFilesDir),
+    {}, 15000,
   )
-    .then(function (r) {
-      return r.json();
-    })
+    // An error's body has no files in it, which read as "this folder is empty".
+    .then(writeAnswer)
     .then(function (d) {
+      if (askedFor !== currentFilesStorage + ":" + currentFilesDir) return;   // moved on since
+      if (d.error) throw new Error(d.error);
       var pct = d.percent || 0;
       setEl("files-usage", fmtBytes(d.used) + " / " + fmtBytes(d.total));
       setEl("files-pct", pct + "%");
@@ -872,12 +877,15 @@ function filesRender() {
       if (window.Icons && Icons.swap) Icons.swap(list);
     })
     .catch(function (e) {
+      if (askedFor !== currentFilesStorage + ":" + currentFilesDir) return;   // moved on since
       var list = document.getElementById("list");
       if (list) {
         list.style.opacity = "1";
         list.style.pointerEvents = "auto";
         list.innerHTML =
-          '<div style="padding:14px;color:var(--err)">' + esc(pgT("files.genericError", { error: String(e) })) + "</div>";
+          '<div style="padding:14px"><span class="text-danger">' +
+          esc(pgT("files.listFailed", { error: e.message || String(e) })) + "</span> " +
+          '<button type="button" class="btn" data-click="filesRender">' + esc(pgT("common.tryAgain")) + "</button></div>";
       }
     });
 }
@@ -901,39 +909,44 @@ function filesToggleEdit() {
   filesRender();
 }
 
+// The answer of a file change: a stale token clears itself for the next try,
+// and a refusal inside a 200 ({"ok":false}) is a failure like any other.
+function _filesAnswer(r) {
+  if (r.status === 403) window.__csrfToken = null;
+  return writeAnswer(r);
+}
+
 function filesDelete(path) {
   // Undo flow: defer the DELETE request for 8 s.  If the user clicks Undo,
   // the request is never sent.  Matches Gmail-style "undo send" — the row
   // stays visible during the window which makes it obvious what's pending.
   var name = path.split("/").pop() || path;
+  // The storage this row is on. By the time the 8 s are up the page may show
+  // the other one, where the same path can be a different file.
+  var storage = currentFilesStorage;
   if (typeof showUndoToast === "function") {
     showUndoToast(
       pgT("files.willDelete", { name: name }),
       pgT("files.pressUndoToKeep"),
       function () { /* user clicked Undo — no-op */ },
-      { onCommit: function () { _filesPerformDelete(path); } }
+      { onCommit: function () { _filesPerformDelete(path, storage); } }
     );
   } else {
     if (!confirm(pgT("files.deleteConfirm", { path: path }))) return;
-    _filesPerformDelete(path);
+    _filesPerformDelete(path, storage);
   }
 }
 
-function _filesPerformDelete(path) {
+function _filesPerformDelete(path, storage) {
   getCsrfToken().then(function (token) {
     var url = "/delete?path=" + encodeURIComponent(path) +
-              "&storage=" + currentFilesStorage +
+              "&storage=" + storage +
               (token ? "&csrf=" + encodeURIComponent(token) : "");
     fetch(url, { method: "POST" })
-      .then(function (r) {
-        if (r.status === 403) {
-          window.__csrfToken = null;
-          throw new Error(pgT("files.csrfRejected"));
-        }
-        filesRender();
-      })
+      .then(_filesAnswer)
+      .then(function () { if (currentPage === "files") filesRender(); })
       .catch(function (e) {
-        showToast(pgT("files.genericError", { error: e }), "error");
+        showToast(pgT("files.deleteFailed", { name: path }), e.message || String(e), "err");
       });
   });
 }
@@ -1000,11 +1013,8 @@ function filesMkdir() {
               "&storage=" + currentFilesStorage +
               (token ? "&csrf=" + encodeURIComponent(token) : "");
     fetch(url, { method: "POST" })
-      .then(function (r) {
-        if (r.status === 403) {
-          window.__csrfToken = null;
-          throw new Error(pgT("files.csrfRejected"));
-        }
+      .then(_filesAnswer)
+      .then(function () {
         name.value = "";
         filesRender();
       })
@@ -1034,11 +1044,8 @@ function filesApplyMove() {
   getCsrfToken().then(function (token) {
     if (token) url += "&csrf=" + encodeURIComponent(token);
     fetch(url, { method: "POST" })
-      .then(function (r) {
-        if (r.status === 403) {
-          window.__csrfToken = null;
-          throw new Error(pgT("files.csrfRejected"));
-        }
+      .then(_filesAnswer)
+      .then(function () {
         document.getElementById("movePopup").style.display = "none";
         filesRender();
       })
@@ -1077,9 +1084,16 @@ function liveInit() {
 
 var _liveKeepaliveTimer = null;
 
-function _liveResetKeepalive() {
+function liveStopKeepalive() {
   if (_liveKeepaliveTimer) clearTimeout(_liveKeepaliveTimer);
+  _liveKeepaliveTimer = null;
+}
+
+function _liveResetKeepalive() {
+  liveStopKeepalive();
   _liveKeepaliveTimer = setTimeout(function () {
+    _liveKeepaliveTimer = null;
+    if (currentPage !== "live") return;
     // No SSE event in 10 s — close and reopen the channel.
     if (liveES) { try { liveES.close(); } catch (e) {} liveES = null; }
     liveStartTransport();
@@ -1104,6 +1118,8 @@ function liveStartTransport() {
   _liveResetKeepalive();
   liveES.addEventListener("live", function (ev) {
     _liveResetKeepalive();
+    // The channel works again: the polling that stood in for it stops.
+    if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
     if (typeof setConnState === "function") setConnState(true);
     try { liveRender(JSON.parse(ev.data)); } catch (e) {}
   });
@@ -1130,6 +1146,8 @@ function liveSetRate() {
     if (!rateEl) return;
     var rate = parseInt(rateEl.value, 10) || 500;
     // Manual rate override → close SSE and use polling at the chosen interval.
+    // Its watchdog goes with it, or it would reopen the channel in 10 s.
+    liveStopKeepalive();
     if (liveES) { try { liveES.close(); } catch (e) {} liveES = null; }
     liveStartPolling(rate);
 }
@@ -1283,6 +1301,7 @@ function liveBtn(id, pressed, txtOn, txtOff, clsOn, clsOff) {
 // Enrol markup-reachable handlers (data-click / data-change / data-input /
 // data-submit).  See core.js::Handlers for why the whitelist exists.
 registerHandlers({
+  filesRender: function () { filesRender(); },
   dbRangeChange: dbRangeChange,
   dbRefreshNow: dbRefreshNow,
   dbLoadData: dbLoadData,

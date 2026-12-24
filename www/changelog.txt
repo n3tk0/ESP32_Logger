@@ -27,6 +27,14 @@
 - [Added] Data log page: a "Reset columns" button rebuilds the column list from the sensors enabled now, dropping columns of removed or renamed sensors (applied on Save; the log starts a new file).
 - [Changed] "Create & Switch" with Timestamp in filename now names the file by the device's clock (NTP or RTC) instead of the time since boot when there is no DS1302.
 - [Changed] Change log rewritten: the 4.2 - 4.7 intermediate releases are now documented, and 4.0 - 4.1 are summarised under v4.0.0.
+- [Fixed] Settings pages: when the device does not answer (busy, low memory), the page says so with a "Try again" button and Save stays off, instead of showing empty defaults that Save then wrote over the real sensors, exports or network settings.
+- [Fixed] Deleting a data log on the SD card from the Data log page now deletes that file (it asked the internal storage), a refused delete is reported as such, and a delete on the Files page always goes to the storage it was asked on.
+- [Added] Alerts: rules can be edited, deleted and snoozed for 1, 8 or 24 hours, the "Toast" action now shows as a notice on any open page of the web UI, and the bell opens the Alerts page and counts the rules firing.
+- [Fixed] Sensors page: a node's slower metric (e.g. PM2.5 every few minutes) is no longer marked stale, "no answer" is told apart from "no sensors", and the sparklines are loaded together in one or two requests.
+- [Fixed] Nodes page: Refresh keeps unsaved edits and the last list when the device does not answer.
+- [Fixed] Restart: the page waits for the device to come back and then reloads, and says so when it does not, instead of reloading after a fixed time.
+- [Fixed] Overview: Air quality on Auto and the dashboard widgets prefer sensors that are reporting, and the header counts the ones that are not.
+- [Fixed] Colour and density chosen in the top bar and on the Theme page are one setting now and survive a reload; an empty log file no longer reloads in a loop; a page that fails to load says so.
 
 ## v5.0.0 - Kindle Display, remote nodes and firmware optimisation
 - [Added] Kindle e-ink display: the Collector serves a dashboard to a jailbroken Kindle (KUAL extension), rendered either as a browser page or natively on the panel through FBInk with the same design.

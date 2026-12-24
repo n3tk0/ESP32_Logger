@@ -35,6 +35,16 @@
   // selectors in style.css apply on first frame.  Default to "cyan" /
   // "comfortable" when storage is empty so the first paint matches the UI
   // defaults shown in settings_theme.html (gemini review PR #64).
+  // The topbar used to keep its own copies ("accent", "density") which won
+  // over what the Theme page saved: carried over once, then gone.
+  try {
+    [["accent", "accentColor"], ["density", "uiDensity"]].forEach(function (k) {
+      var old = localStorage.getItem(k[0]);
+      if (old === null) return;
+      localStorage.setItem(k[1], old);
+      localStorage.removeItem(k[0]);
+    });
+  } catch (e) {}
   // Whitelisted so a bad localStorage value can't inject arbitrary content.
   try {
     var accent = localStorage.getItem("accentColor") || "cyan";

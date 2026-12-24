@@ -52,6 +52,8 @@ I18n.register("sensorsPage", {
 
     // Live grid / chart (dynamic)
     noSensorsRegistered: "No sensors registered. Set mode to Continuous in Core Logic settings and configure sensors.",
+    notReachable: "The device did not answer.",
+    listNotLoaded: "The sensor list could not be read.",
     sensorsCount: "{n} sensors",
     activeCount: "{n} active",
     erroredCount: "{n} errored",
@@ -167,6 +169,8 @@ I18n.register("sensorsPage", {
     logMoved: "Показанията на сензорите се записват в дневника с данни: Настройки / Data log.",
 
     noSensorsRegistered: "Няма регистрирани сензори. Задайте режим Continuous в настройките на Core Logic и конфигурирайте сензори.",
+    notReachable: "Устройството не отговори.",
+    listNotLoaded: "Списъкът със сензори не можа да се прочете.",
     sensorsCount: "{n} сензора",
     activeCount: "{n} активни",
     erroredCount: "{n} с грешка",
