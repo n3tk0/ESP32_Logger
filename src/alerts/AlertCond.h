@@ -141,8 +141,10 @@ struct AlertCond {
     /// Take one of this condition's own readings. `t` is its history, already
     /// holding this reading; nullptr when there is none.
     void feed(float v, uint32_t ts, const AlertTrend* t) {
+        // An older stamp is taken as it is: it may be the clock set back, and
+        // holding on to the later one would keep the condition met for good.
         const int32_t gap = seenTs ? alertSecs(ts, seenTs) : 0;
-        gapS   = (uint16_t)(gap < 0 ? 0 : gap > 0xFFFF ? 0xFFFF : gap);
+        if (gap > 0) gapS = (uint16_t)(gap > 0xFFFF ? 0xFFFF : gap);
         seenTs = ts;
         if (alertOpIsChange(op)) {
             last = t ? t->change(windowS, op == AOP_DROP) : 0.0f;

@@ -112,15 +112,23 @@ bool AlertEngine::begin(fs::FS& fs, const char* path) {
 }
 
 // ---------------------------------------------------------------------------
+// Whether these conditions can ever be met.
+static bool canHold(const AlertCond* c, int n) {
+    for (int i = 0; i < n; i++)
+        if (c[i].op == AOP_NEVER || (alertOpIsChange(c[i].op) && !(c[i].value > 0.0f))) return false;
+    return true;
+}
+
 // The rules in `arr` in place of the ones held. Nothing changes when there is
-// no memory for them or, if `strict`, when one of them cannot be taken: the
-// list is about to be saved, and a rule left out of it would be gone.
+// no memory for them. A `posted` list is also saved, and nothing changes when
+// that fails or when one of its rules cannot be taken: a rule left out of the
+// list would be gone.
 // A rule whose conditions stay as they were keeps its state: turning one rule
 // off must not raise the alerts of the others again.
-bool AlertEngine::_loadRules(JsonArray arr, bool strict) {
+bool AlertEngine::_loadRules(JsonArray arr, bool posted) {
     int n = (int)arr.size();
     if (n > ALERT_MAX_RULES) {
-        if (strict) return false;
+        if (posted) return false;
         n = ALERT_MAX_RULES;
     }
     Rule* next = n ? new (std::nothrow) Rule[n] : nullptr;
@@ -131,8 +139,8 @@ bool AlertEngine::_loadRules(JsonArray arr, bool strict) {
         if (count >= n) break;
         Rule& r = next[count];
         r = Rule();
-        if (!_parseRule(o, r)) {
-            if (strict) { delete[] next; return false; }
+        if (!_parseRule(o, r) || (posted && !canHold(r.cond, r.conds))) {
+            if (posted) { delete[] next; return false; }
             continue;
         }
         count++;
@@ -152,6 +160,8 @@ bool AlertEngine::_loadRules(JsonArray arr, bool strict) {
     }
     // The page words a past value by its rule's conditions. Past values of a
     // rule that now measures something else must not get the new words.
+    static_assert(ALERT_HISTORY_MAX <= 32, "one bit each in `marked`");
+    uint32_t marked = 0;
     for (int i = 0; i < _ruleCount; i++) {
         const Rule& was = _rules[i];
         for (int k = 0; k < count; k++) {
@@ -160,13 +170,26 @@ bool AlertEngine::_loadRules(JsonArray arr, bool strict) {
             bool same = r.conds == was.conds;
             for (int c = 0; same && c < r.conds; c++) same = r.cond[c].measuresLike(was.cond[c]);
             for (int h = 0; !same && h < _histCount; h++)
-                if (strcmp(_history[h].rule_id, was.id) == 0) _history[h].changed = true;
+                if (strcmp(_history[h].rule_id, was.id) == 0 && !_history[h].changed) {
+                    _history[h].changed = true;
+                    marked |= 1u << h;
+                }
             break;
         }
     }
-    delete[] _rules;
+    Rule*     old      = _rules;
+    const int oldCount = _ruleCount;
     _rules     = next;
     _ruleCount = count;
+    if (posted && !_save()) {
+        _rules     = old;
+        _ruleCount = oldCount;
+        for (int h = 0; h < _histCount; h++)
+            if (marked & (1u << h)) _history[h].changed = false;
+        delete[] next;
+        return false;
+    }
+    delete[] old;
     _trendsMissing = !_syncTrends();
     if (_trendsMissing) Log.println("[AlertEngine] no memory for a change condition yet");
     return true;
@@ -314,7 +337,7 @@ uint8_t AlertEngine::_parseActions(JsonArrayConst arr) const {
 
 // ---------------------------------------------------------------------------
 void AlertEngine::evaluate(const SensorReading& r, uint32_t nowTs) {
-    if (!_mutex) return;
+    if (!_mutex || isnan(r.value)) return;   // no reading: nothing is newer for it
 
     // R14 / AUDIT 15.8: stage MQTT-bound alerts inside the locked block
     // (via _dispatch → _pendingMqtt[]), then drain them WITHOUT _mutex
@@ -331,7 +354,7 @@ void AlertEngine::evaluate(const SensorReading& r, uint32_t nowTs) {
 
         if (_trendsMissing) _trendsMissing = !_syncTrends();
         AlertTrend* trend = _trendFor(r.sensorId, r.metric);
-        if (trend && !isnan(r.value)) trend->add(r.value, nowTs);
+        if (trend) trend->add(r.value, nowTs);
 
         for (int i = 0; i < _ruleCount; i++) {
             Rule& rule = _rules[i];
@@ -559,7 +582,7 @@ bool AlertEngine::fromJson(const uint8_t* body, size_t len) {
     if (!_mutex) return false;
     if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) return false;
 
-    bool ok = _loadRules(doc["rules"].as<JsonArray>(), true) && _save();
+    bool ok = _loadRules(doc["rules"].as<JsonArray>(), true);
     xSemaphoreGive(_mutex);
     return ok;
 }

@@ -170,7 +170,7 @@ private:
     void  _dispatch(const Rule& rule, uint32_t ts);
     void  _pushToast(const Rule& rule, uint32_t ts);
     void  _appendHistory(const Rule& rule, uint32_t ts);
-    bool  _loadRules(JsonArray arr, bool strict);
+    bool  _loadRules(JsonArray arr, bool posted);
     void  _ruleToJson(JsonObject o, const Rule& rule) const;
     void  _histToJson(JsonArray arr) const;
     bool  _save() const;           // write _rules to _path; caller holds mutex

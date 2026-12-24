@@ -16,8 +16,10 @@
 HostSerial Serial;
 SemaphoreHandle_t fsMutex = nullptr;
 static std::string g_file;
+static bool        g_full = false;     // no room on the disk
 
 bool jsonToFileAtomic(fs::FS&, const char*, JsonVariantConst v, SemaphoreHandle_t) {
+    if (g_full) return false;
     g_file.clear();
     serializeJson(v, g_file);
     return true;
@@ -129,6 +131,11 @@ static void test_what_cannot_be_taken_changes_nothing() {
     CHECK(!setRules(e, ("{\"id\":\"four\",\"expr\":" + c + ",\"and\":[" + c + "," + c + "," + c + "]}").c_str()));
     CHECK(!setRules(e, "{\"name\":\"no id\"}"));
     CHECK(!e.fromJson((const uint8_t*)"{\"rule_id\":\"hot\"}", 17));
+    CHECK(!setRules(e, "{\"id\":\"r\",\"expr\":{\"sensor\":\"a\",\"metric\":\"b\",\"op\":\"!=\",\"value\":1}}"));
+    CHECK(!setRules(e, "{\"id\":\"r\",\"expr\":{\"sensor\":\"a\",\"metric\":\"b\",\"op\":\"drop\",\"value\":0}}"));
+    g_full = true;                                     // valid, but it cannot be saved
+    CHECK(!setRules(e, ("{\"id\":\"new\",\"enabled\":true,\"expr\":" + c + "}").c_str()));
+    g_full = false;
     CHECK(g_file == before);
     feed(e, "in", "temperature", 31, T0);
     feed(e, "in", "temperature", 31, T0 + 60);
@@ -184,6 +191,17 @@ static void test_a_slow_sensor_says_it_once() {
     CHECK_EQ(doc["history"].as<JsonArray>().size(), 2u);   // the one that has to last, too
     feed(e, "in", "lux", 1, T0 + 5 * 7200 + 14401);        // two of its intervals: it is gone
     CHECK(!firing(e, "far", "humidity", T0 + 5 * 7200 + 14401));
+}
+
+static void test_no_reading_is_not_news() {
+    AlertEngine e; e.begin(g_fs);
+    setRules(e, "{\"id\":\"r\",\"enabled\":true,\"expr\":{\"sensor\":\"out\",\"metric\":\"pressure\",\"op\":\"drop\",\"value\":3,\"window_s\":10800}}");
+    feed(e, "out", "pressure", 1010, T0);
+    feed(e, "out", "pressure", 1005, T0 + 300);
+    CHECK(firing(e, "out", "pressure", T0 + 301));
+    for (uint32_t s = 600; s <= 300 + ALERT_STALE_S + 300; s += 300) feed(e, "out", "pressure", NAN, T0 + s);
+    feed(e, "in", "lux", 1, T0 + 300 + ALERT_STALE_S + 1);
+    CHECK(!firing(e, "out", "pressure", T0 + 300 + ALERT_STALE_S + 1));
 }
 
 static void test_a_quiet_sensor_ends_the_alert() {
@@ -353,6 +371,7 @@ int main() {
     RUN(test_all_conditions_at_once);
     RUN(test_a_bad_first_reading_is_not_the_slot);
     RUN(test_a_slow_sensor_says_it_once);
+    RUN(test_no_reading_is_not_news);
     RUN(test_a_quiet_sensor_ends_the_alert);
     RUN(test_stamps_a_little_out_of_order);
     RUN(test_the_storm_pair);

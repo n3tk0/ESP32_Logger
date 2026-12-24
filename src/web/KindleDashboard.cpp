@@ -661,7 +661,7 @@ static void kdBanner(KdBanner& b, const KindleConfig& skin, uint32_t now) {
     if (n == 0) return;
     if (n > 1) {
         const int at = snprintf(b.text, sizeof(b.text), "%s \xC2\xB7 %s", a[0].name, a[1].name);
-        if (n > 2) snprintf(b.text + at, sizeof(b.text) - at, " +%d", n - 2);
+        if (n > 2 && at > 0 && (size_t)at < sizeof(b.text)) snprintf(b.text + at, sizeof(b.text) - at, " +%d", n - 2);
         return;
     }
     strlcpy(b.text, a[0].name, sizeof(b.text));

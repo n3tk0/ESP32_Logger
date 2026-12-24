@@ -683,10 +683,12 @@ A rule holds one to three conditions, and fires when all of them have held for
 far it now is below the highest, or above the lowest, value of the last
 `window_s` seconds (300 to 10800). They work on five-minute means kept in RAM
 (`src/alerts/AlertCond.h`), so after a restart a change is counted only from the
-restart. A condition whose sensor has been quiet for 90 minutes does not hold.
+restart. A condition whose sensor has been quiet for 90 minutes, or for two of
+its own intervals when that is longer, does not hold.
 A toast or history entry has the first condition's reading in `value` and, when
 there are several, all of them in `values`; for a change that is its size. A POST
-with one bad rule is refused whole.
+with one bad rule (no `id`, an unknown `op`, a change of 0 or less, too many
+conditions) is refused whole, and so is one that cannot be saved.
 
 `actions` are `toast` (a notice in the browser), `mqtt`, and `kindle` (the rule's
 name across the top of the e-ink page while it is firing).
