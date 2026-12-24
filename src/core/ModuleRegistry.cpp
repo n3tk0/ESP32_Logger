@@ -144,6 +144,12 @@ bool ModuleRegistry::saveAll(fs::FS& fs, const char* path) const {
         }
     }
     if (!allOk) return false;
+    // Out of memory while building it: ArduinoJson leaves values out without
+    // failing, and the file would come back with those settings at defaults.
+    if (doc.overflowed()) {
+        Log.println("[ModuleRegistry] not enough memory: not saved");
+        return false;
+    }
 
     // Crash-safe write: serialize to a sibling .new file, fsync via close,
     // then rename over the real target.  A power loss during write leaves

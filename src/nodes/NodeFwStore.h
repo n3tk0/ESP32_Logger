@@ -73,6 +73,9 @@ int nodeFwRead(nodefw::Kind kind, uint32_t serial, uint32_t off, uint8_t* buf, s
 
 // ── WiFi node (§3) ──────────────────────────────────────────────────────────
 
+/// A WiFi node posts under another name now: its place in the rollout follows.
+void nodeFwRenamed(const char* from, const char* to);
+
 /// Read fw_md5 / fw_error from an ingest body; put "fw" into `reply` when the
 /// node is offered the image.
 void nodeFwIngest(const char* node, JsonObjectConst body, JsonObject reply);

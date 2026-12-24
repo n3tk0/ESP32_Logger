@@ -227,11 +227,27 @@ Request body gains optional fields (an old collector ignores them):
 
 ```jsonc
 { "node": "balcony", "readings": [ … ],
+  "dev": 1193046, "boot": 2862933555,    // the board (chip id), and a random number per start
+  "seq": 4711,                           // number of readings[0], counted from 0 since that start
+  "live": [ … ],                         // the newest readings, when they are not in this batch
   "cfg_rev": 4,                          // always sent
   "cfg": { …§1, no secrets… },          // sent when local==true, or on the first POST after boot
   "cfg_error": { "rev": 5, "field": "sensors[1].pin", "reason": "GPIO6 is the flash bus" } // once, after rejecting
 }
 ```
+
+`boot` + `seq` say which readings a batch holds. When the answer to a POST is
+lost the node sends the same readings again; the collector remembers how far
+each `boot` got, skips the ones it has, and still counts them in `accepted`.
+`dev` is how a node renamed on its own page is recognised as the same board
+(its config, its firmware target and the `remote` sensor's `node` follow the
+new name; history stays under the old one), and how two boards posting under
+one name are told apart (`"conflict": true` in the status payload). `live`
+goes to the latest values only, so a node working through a backlog does not
+show hours-old ones meanwhile. All four are optional.
+
+A name no `remote` sensor listens for gets its newest values shown but no
+history kept, and `/api/remote/status` marks it `"no_sensor": true`.
 
 Reply gains, only when `desired.rev > cfg_rev` and no `cfg_error` for that rev:
 
@@ -340,7 +356,7 @@ bytes after the name's first NUL is refused; a reply with port 0 is refused.
    `next` is set, try `next`. On success, promote `next` to current (keep the
    old one as `next`, so a cancelled switch is survivable), run UDP discovery
    (§3.1), set `local: true`. If both fail, alternate; the setup portal
-   behaves as today.
+   opens after three failed cycles, then hourly.
 6. ESP-NOW node: it never needed the password. `link.next_ssid` is tried by
    `linkFindChannel()` when the stored SSID/BSSID is not on the air (or is
    still up on the very channel the node is failing on while `next_ssid` is
@@ -567,8 +583,14 @@ the firmware watches for it after a power-on/reset instead. In mains mode
 (`sleep: false`) holding BOOT for 1 s also works. It also opens by itself on
 a power-on when the node has never paired and its key is still the shipped
 placeholder. WPA2 AP `esp-node-XXXX` (pass `PORTAL_AP_PASS`), 5-minute
-timeout paused while a station is connected, then restart. ESP-NOW is off
-while the portal runs.
+timeout counted from the page's last request (30 minutes at the most), then
+restart. ESP-NOW is off while the portal runs. The page asks for `/api/status`
+every minute while it is open, which is what keeps the timeout away.
+
+The WiFi node's AP portal asks for its basic-auth credentials when it opened
+by itself and they are set; not when FLASH opened it or there is no config.
+`POST /api/config` and `POST /update` are refused with 403 when `Origin` names
+another site.
 
 ## 7. Collector HTTP API (for the Nodes page)
 

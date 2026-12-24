@@ -57,6 +57,7 @@ extern MqttExporter* g_mqttExporter;
 #endif
 #include "../tasks/TaskManager.h"  // task handles for /api/diag
 #include "../managers/OtaManager.h"
+#include "../managers/WiFiManager.h"   // wifiReconnectConfigured() after a WiFi test
 #include "../utils/MutexGuard.h"   // R19.D: guarded diagnostic-log read
 #include "../core/EventLog.h"      // EVENT_LOG_PATH
 #include "../core/SdCompat.h"      // sdSupportCompiledIn() for /api/diag
@@ -403,7 +404,7 @@ static void handleApiSparks(AsyncWebServerRequest* req) {
                     series ? "," : "", sensor, metric);
         for (size_t i = 0; i < aggCount; i++) {
             char v[16];
-            snprintf(v, sizeof(v), "%.4g", agg[i].value);
+            snprintf(v, sizeof(v), "%.6g", agg[i].value);
             pay->printf("%s%s", i ? "," : "", v);
         }
         pay->print("]}");
@@ -915,6 +916,8 @@ static void handleApiRemoteStatus(AsyncWebServerRequest* req) {
         JsonObject n = nodesArr.add<JsonObject>();
         n["id"] = nodeId;
         nodeCfgPutSummary(n, false, nodeId, 0);   // docs/NODE_CONFIG.md §7
+        // No `remote` sensor drains it: it posts, and nothing is recorded.
+        if (!remoteIngest.isHeard(nodeId)) n["no_sensor"] = true;
 
         // UINT32_MAX means "never heard from", which is not an age. Sent as
         // null so the page prints a dash instead of forty-nine days.
@@ -1016,6 +1019,10 @@ static void handleKindleConfigPost(AsyncWebServerRequest* req) {
 // enum. The form has to name them somewhere, and deriving that list here means
 // a place added later appears in the editor without anyone remembering to add
 // it in two codebases.
+static void kdSlotsBusy(AsyncWebServerRequest* req) {
+    req->send(503, "application/json", "{\"ok\":false,\"error\":\"places not read yet, try again\"}");
+}
+
 static void handleKindleSlotsGet(AsyncWebServerRequest* req) {
     // THE THIRD CONSUMER OF kdT(), and the one that was reading whatever the
     // last /kindle request left behind. kdSlotLabel() and the two group
@@ -1025,6 +1032,10 @@ static void handleKindleSlotsGet(AsyncWebServerRequest* req) {
     // and a Kindle polling /kindle/data flipped it back on the next reload
     // with nobody touching anything.
     kdLangBegin(config.kindle.lang);
+
+    // The places on the card, or an error — never the built-in ones in their
+    // stead: the editor would show them, and one Save would make them real.
+    if (!kindleSlotsReady()) { kdSlotsBusy(req); return; }
 
     JsonDocument doc;
     const KindleZones& zones = kdSlots();
@@ -1081,6 +1092,7 @@ static void handleKindleSlotsGet(AsyncWebServerRequest* req) {
 
 static void handleKindleSlotsPost(AsyncWebServerRequest* req, uint8_t* data, size_t len) {
     if (!requireMutatingAuth(req)) return;
+    if (!kindleSlotsReady()) { kdSlotsBusy(req); return; }
 
     JsonDocument doc;
     if (deserializeJson(doc, (const char*)data, len) != DeserializationError::Ok) {
@@ -1133,9 +1145,8 @@ static void handleKindleSlotsPost(AsyncWebServerRequest* req, uint8_t* data, siz
         return;
     }
 
-    // Only now. The renderers read this without a lock, so it is replaced once,
-    // after the write that makes it survive a reboot.
-    kdSlots() = fresh;
+    // Only now, after the write that makes it survive a reboot.
+    kdSlotsSet(fresh);
     kindleTrackTrends();   // a place's "24 h line" may have changed
 
     JsonDocument res;
@@ -1145,33 +1156,6 @@ static void handleKindleSlotsPost(AsyncWebServerRequest* req, uint8_t* data, siz
     sendJsonResponse(req, res);
 }
 #endif  // FEATURE_KINDLE_DASHBOARD
-
-// ---------------------------------------------------------------------------
-// POST /api/config/platform — reload platform_config.json
-// ---------------------------------------------------------------------------
-static void handleConfigPlatform(AsyncWebServerRequest* req) {
-    if (!requireMutatingAuth(req)) return;   // rate-limit + CSRF
-    fs::FS* cfs = configFs();
-    if (!cfs) {
-        req->send(503, "application/json", "{\"ok\":false,\"error\":\"no fs\"}");
-        return;
-    }
-    // Lock config mutex so tasks don't read a partially-updated config
-    if (configMutex && xSemaphoreTake(configMutex, pdMS_TO_TICKS(2000)) == pdTRUE) {
-        bool sensorsOk   = sensorManager.reloadConfig(*cfs);
-        bool exportersOk = exportManager.reloadConfig(*cfs);
-        // Propagate StorageTask-visible knobs (SDS011 humidity correction).
-        // StorageTask re-reads storageParam every aggregation tick, so this
-        // is enough to apply changes live without a reboot.
-        TaskManager::refreshStorageFromPlatform(*cfs);
-        TaskManager::ensureSlowSensorTask();
-        xSemaphoreGive(configMutex);
-        if (sensorsOk && exportersOk) req->send(200, "application/json", "{\"ok\":true}");
-        else                          req->send(500, "application/json", "{\"ok\":false,\"error\":\"reload failed\"}");
-    } else {
-        req->send(503, "application/json", "{\"ok\":false,\"error\":\"busy\"}");
-    }
-}
 
 // ---------------------------------------------------------------------------
 // GET /api/diag — FreeRTOS diagnostics: heap, queues, task stack HWMs, drops
@@ -1478,8 +1462,13 @@ static void handleMqttHaDiscovery(AsyncWebServerRequest* req) {
         req->send(503, "application/json", "{\"ok\":false,\"error\":\"mqtt not initialised\"}");
         return;
     }
-    g_mqttExporter->publishHaDiscovery();
-    req->send(200, "application/json", "{\"ok\":true}");
+    // ExportTask publishes them: connecting to a broker that does not answer
+    // takes seconds, and this is the web server's own task.
+    if (!g_mqttExporter->requestHaDiscovery()) {
+        req->send(409, "application/json", "{\"ok\":false,\"error\":\"mqtt or ha_discovery is off\"}");
+        return;
+    }
+    req->send(202, "application/json", "{\"ok\":true,\"queued\":true}");
 #else
     req->send(404, "application/json", "{\"ok\":false,\"error\":\"mqtt not compiled\"}");
 #endif
@@ -1740,8 +1729,27 @@ static char     g_wtError[48]       = "";
 static void wifiTestTaskFn(void* /*arg*/) {
     // Save mode so a bad password can't drop a user who's connected over the
     // serving AP.  AP_STA keeps the AP alive during the probe.
+    //
+    // A Collector that is itself a client has to leave its network for the
+    // probe: one radio, one association. WL_CONNECTED below would otherwise
+    // still be the old link, so the page's request goes out first and the
+    // link is dropped before the probe starts.
     WiFiMode_t priorMode = WiFi.getMode();
+    if (wifiConnectedAsClient) {
+        vTaskDelay(pdMS_TO_TICKS(300));     // let the 202 reach the browser
+        WiFi.disconnect(/*wifioff=*/false, /*eraseap=*/false);
+        vTaskDelay(pdMS_TO_TICKS(200));
+    } else if (priorMode == WIFI_AP_STA) {
+        // tickWifiFallback() was trying the configured network: end that, so
+        // that WL_CONNECTED below can only mean the tested one.
+        WiFi.disconnect(/*wifioff=*/false, /*eraseap=*/false);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        priorMode = WIFI_AP;
+    }
     WiFi.mode(WIFI_AP_STA);
+    // The probe asks for an address; the configured fixed one belongs to the
+    // other network. beginConfiguredWifi() sets it again.
+    if (config.network.useStaticIP) WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
     WiFi.begin(g_wtSsid, g_wtPassword);
 
     constexpr uint32_t TIMEOUT_MS = 8000;
@@ -1767,6 +1775,11 @@ static void wifiTestTaskFn(void* /*arg*/) {
     // test, which is decidedly not what they signed up for.
     WiFi.disconnect(/*wifioff=*/false, /*eraseap=*/false);
     WiFi.mode(priorMode);
+    // Back to the configured network. Without this a Collector running as a
+    // client stayed off it until a restart: the core reconnects by itself
+    // only after a link it lost, not after one that was closed here.
+    wifiReconnectConfigured();
+    g_wifiTestRunning.store(false);
     vTaskDelete(nullptr);
 }
 
@@ -1837,6 +1850,23 @@ static void handleApiWifiTest(AsyncWebServerRequest* req,
         return;
     }
 
+    // A blank password for the saved network means the saved one, as it does
+    // when the page is saved.
+    if (!*pw && strcmp(ssid, config.network.clientSSID) == 0)
+        pw = config.network.clientPassword;
+
+    // The network this Collector is on right now, same password: the answer
+    // is known, and probing it would only drop the browser that asks.
+    if (wifiConnectedAsClient && WiFi.status() == WL_CONNECTED &&
+        strcmp(ssid, config.network.clientSSID) == 0 &&
+        strcmp(pw, config.network.clientPassword) == 0) {
+        g_wtRssi = WiFi.RSSI();
+        strlcpy(g_wtIp, WiFi.localIP().toString().c_str(), sizeof(g_wtIp));
+        g_wtState.store(WT_SUCCESS, std::memory_order_release);
+        req->send(202, "application/json", "{\"ok\":true,\"state\":\"running\"}");
+        return;
+    }
+
     strlcpy(g_wtSsid,     ssid, sizeof(g_wtSsid));
     strlcpy(g_wtPassword, pw,   sizeof(g_wtPassword));
     g_wtRssi  = 0;
@@ -1845,11 +1875,13 @@ static void handleApiWifiTest(AsyncWebServerRequest* req,
     // Task creation provides the barrier that makes ssid/pw visible to the
     // newly spawned task; relaxed store is sufficient here.
     g_wtState.store(WT_RUNNING, std::memory_order_relaxed);
+    g_wifiTestRunning.store(true);
 
     BaseType_t rc = xTaskCreate(wifiTestTaskFn, "wifiTest", 4096,
                                  nullptr, 1, nullptr);
     if (rc != pdPASS) {
         g_wtState.store(WT_IDLE, std::memory_order_relaxed);
+        g_wifiTestRunning.store(false);
         req->send(500, "application/json",
                   "{\"ok\":false,\"error\":\"cannot spawn task\"}");
         return;
@@ -2180,7 +2212,6 @@ void registerApiRoutes(AsyncWebServer& server) {
     server.on("/api/diag",              HTTP_GET,  handleApiDiag);
     server.on("/api/log",               HTTP_GET,  handleApiLog);
     server.on("/api/backup",            HTTP_GET,  handleApiBackup);
-    server.on("/api/config/platform",   HTTP_POST, handleConfigPlatform);
 #ifdef FEATURE_ESPNOW_INGEST
     server.on("/api/espnow/status",     HTTP_GET,  handleEspnowStatus);
     server.on("/api/espnow/pair",       HTTP_POST, handleEspnowPair);

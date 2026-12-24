@@ -207,7 +207,7 @@ settings screen you were just looking at gives way to the page again by itself.
 | `MENU_LBL` | `Refresh\|Awake/Sleep\|Forecast\|More\|Exit` | What they are called. The sleep button may carry both directions with a slash; the bar draws the half that says where the next tap goes. Used only when there are as many labels as buttons and they are not the shipped ones — otherwise each button is named after what it does, so changing `MENU_ACT` alone cannot mislabel the bar |
 | `QUIET_FROM`, `QUIET_TO` | `0`, `0` | Hours between which nothing flashes. Equal = off |
 | `QUIET_EVERY` | `15` | Minutes between clock updates during those hours |
-| `STATUS` | `1` | Draw this Kindle's battery and power mode at the end of the footer |
+| `STATUS` | `1` | Draw this Kindle's battery and power mode at the end of the footer: `80% · radio off`, `80% · charging`, and on a black plate below 20 % |
 | `AUTO_FIND` | `1` | Look for the collector once if the very first fetch fails |
 | `LAYOUT` | `auto` | The page's shape: `auto` follows the collector, `normal` keeps the forecast band, `standalone` drops it and enlarges the readings |
 | `ROTATE` | `auto` | Which way up, in degrees clockwise: `auto` follows the collector's Rotation setting; `0` upright (USB at the bottom), `90` on its side with the USB port on the right, `180` upside down, `270` on its side with the port on the left. `90` and `270` draw the landscape page |
@@ -317,30 +317,33 @@ in `kual.log`.
 
 ### When the collector cannot be reached
 
-The readings block is replaced by the address it tried, how to change it, and
-**the time it last worked**, and the clock keeps running underneath. The chart
-and the forecast are left alone: a page with yesterday's chart and a reason on
-it beats a blank one. Every data tier retries, and the first success draws the
-whole page again.
+The last readings stay, **all in grey**, and a black strip over them says **since
+when** ("No link since 17:40", with the day once that is not today). The
+line under the headline gives the address that does not answer. The clock keeps
+running, and the chart and the forecast are left alone. Every data tier retries,
+and the first success draws the whole page again. Only a reader that has never
+had a reading shows the address and how to change it in their place.
 
 **One failed fetch is not enough to say so.** A single wifi hiccup should not
 make the page flinch when the numbers are five minutes old and the next tier
-will almost certainly work, so it takes two failures in a row. What it will not
-do any more is keep repainting the last readings indefinitely with nothing to
-say they are old — a dead collector and a calm afternoon used to look
-identical.
+will almost certainly work, so it takes two failures in a row — and the first of them
+is tried again four seconds later before it counts.
 
-**A reading the collector stops sending is forgotten**, rather than left on
-screen at whatever it last was: a sensor whose node goes flat takes its value
-off the panel with it.
+**A sensor that goes quiet is dated, then dashed.** From half an hour its age
+stands after its caption; from three hours a dash replaces the number. Its place
+stays, so the page does not rearrange itself around a flat battery.
+
+**An alert on the Alerts page shows here as well**, when its reading or its chart
+is on the page: the place turns white on black with the limit in its caption, and
+the chart gets a dashed line at the limit. It appears with the next data update,
+so up to `DATA_EVERY` minutes after it fires.
 
 **And after a reboot there is still a page.** The last payload is kept beside
 `dash.conf` as `last.txt` — written once an hour, not once a fetch, and only
 when something was actually fetched since the dashboard started — so a reader
 that has just been switched on comes up with the chart, the forecast and the
-week strip it last had, in the language the collector set, with the offline
-notice over the readings and the time they were from (with the day in front of
-it when that time was not today's). `/tmp` is a ramdisk;
+week strip it last had, in the language the collector set, with the readings in
+grey under the time they were from. `/tmp` is a ramdisk;
 without it a cold start with the collector also down is a blank screen.
 
 The forecast interval is the Kindle's **redraw** cadence. The collector fetches

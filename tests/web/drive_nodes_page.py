@@ -156,6 +156,11 @@ with sync_playwright() as p:
     check(gh_cols[1] == "—", "a WiFi node shows no battery column (%r)" % gh_cols[1])
     check(gh_cols[3] == "—" and gh_cols[4] == "—",
           "and no RSSI or clock either — those don't exist for this transport")
+    check(row(pg, "rn:greenhouse").locator(".badge.warn", has_text="two nodes, one name").count() == 1,
+          "two boards under one name are flagged")
+    check(row(pg, "rn:shed-wifi").locator(".badge.warn", has_text="no sensor for it").count() == 1 and
+          row(pg, "rn:greenhouse").locator(".badge.warn", has_text="no sensor for it").count() == 0,
+          "a node no sensor listens for is flagged, and only that one")
     check(cols(pg, "rn:shed-wifi").nth(2).inner_text() == "never",
           "a WiFi node that has never reported says so")
 
@@ -171,8 +176,8 @@ with sync_playwright() as p:
     pg.click('#nd-filter button[data-args=\'["problem"]\']')
     pg.wait_for_timeout(200)
     problem_count = pg.locator(".node-row").count()
-    check(problem_count == offline,
-          "the Problem filter matches the offline count (%d rows, %d offline)"
+    check(problem_count == offline + 1 and row(pg, "rn:greenhouse").count() == 1,
+          "the Problem filter shows the offline nodes and the one sharing its name (%d rows, %d offline)"
           % (problem_count, offline))
     pg.click('#nd-filter button[data-args=\'["all"]\']')
     pg.wait_for_timeout(200)
@@ -210,7 +215,8 @@ with sync_playwright() as p:
     b2 = row(pg, "en:2").locator(".node-row-name").inner_text().lower()
     check("rejected: gpio12 is the flash bus" in b2,
           "a node that refused its settings says why, in the list (%r)" % b2)
-    check(row(pg, "rn:shed-wifi").locator(".node-row-name .badge").count() == 1,
+    # Two: offline, and "no sensor for it".
+    check(row(pg, "rn:shed-wifi").locator(".node-row-name .badge").count() == 2,
           "and a node with no settings on file gets no config badge at all")
 
     def panel(key):

@@ -139,4 +139,49 @@ inline bool isBackfill(bool live, uint32_t ageS, bool canBackfill,
     return !live && ageS > 0 && canBackfill && base > ageS;
 }
 
+/// Which readings of a WiFi node's backlog have already been consumed.
+///
+/// A POST whose answer is lost (a timeout, a dropped link) is sent again, and
+/// the readings in it were stored the first time: two rows for one
+/// measurement. The node numbers its readings — `seq` is the number of the
+/// first one in the batch, `boot` a random number per start, since the
+/// counter begins again with it — and this remembers how far each got.
+///
+/// RAM only, so a retry across a collector restart can still duplicate; a
+/// node that sends no `boot` is never matched and behaves as before.
+class SeenPrefix {
+public:
+    static const int CAP = 8;
+
+    /// How many readings at the front of a batch were consumed before.
+    int already(uint32_t boot, uint32_t seq, int count) const {
+        if (!boot) return 0;
+        for (int i = 0; i < CAP; i++) {
+            if (_r[i].boot != boot) continue;
+            const int32_t d = (int32_t)(_r[i].next - seq);   // right across a wrap
+            return d <= 0 ? 0 : (d > count ? count : (int)d);
+        }
+        return 0;
+    }
+
+    /// Everything before `next` is consumed. Takes the least recently used
+    /// row for a node not seen before.
+    void consumed(uint32_t boot, uint32_t next) {
+        if (!boot) return;
+        int at = 0;
+        for (int i = 0; i < CAP; i++) {
+            if (_r[i].boot == boot) { at = i; break; }
+            if (_r[i].used < _r[at].used) at = i;
+        }
+        if (_r[at].boot != boot || (int32_t)(next - _r[at].next) > 0) _r[at].next = next;
+        _r[at].boot = boot;
+        _r[at].used = ++_clock;
+    }
+
+private:
+    struct Row { uint32_t boot, next, used; };
+    Row      _r[CAP] = {};
+    uint32_t _clock  = 0;
+};
+
 }  // namespace IngestBatch

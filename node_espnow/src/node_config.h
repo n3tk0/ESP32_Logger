@@ -253,11 +253,15 @@ static_assert(sizeof(PORTAL_AP_PASS) >= 9, "PORTAL_AP_PASS: WPA2 needs 8+ charac
 #ifndef PORTAL_TIMEOUT_MS
 #  define PORTAL_TIMEOUT_MS 300000UL   // 5 minutes
 #endif
+// The longest an open page can keep it up.
+#ifndef PORTAL_MAX_MS
+#  define PORTAL_MAX_MS 1800000UL      // 30 minutes
+#endif
 
 /// Reported as `fw` in the config document, and the version in the image's
 /// NODEFW1 marker (docs/NODE_OTA.md §1): [A-Za-z0-9._+-], at most 23 chars.
 #ifndef NODE_FW_VERSION
-#  define NODE_FW_VERSION "2026.09.1"
+#  define NODE_FW_VERSION "2026.12.1"
 #endif
 
 // ---------------------------------------------------------------------------

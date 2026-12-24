@@ -5,6 +5,8 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <memory>
+#include <new>
 
 #include "../pipeline/DataPipeline.h"   // fsMutex
 #include "../utils/MutexGuard.h"
@@ -12,8 +14,26 @@
 #include "../utils/JsonCopy.h"   // jsonCopy
 
 static KindleZones s_zones;
+static bool s_pending    = false;   // kdSlotsPending()
+static bool s_configured = false;   // kdSlotsConfigured()
 
-KindleZones& kdSlots() { return s_zones; }
+const KindleZones& kdSlots() { return s_zones; }
+
+static portMUX_TYPE s_zonesMux = portMUX_INITIALIZER_UNLOCKED;
+
+void kdSlotsSet(const KindleZones& zones) {
+    portENTER_CRITICAL(&s_zonesMux);
+    s_zones = zones;
+    portEXIT_CRITICAL(&s_zonesMux);
+}
+
+bool kdSlotFor(int zone, const char* sensorId, KindleSlot& out) {
+    portENTER_CRITICAL(&s_zonesMux);
+    const bool hit = strcmp(s_zones.z[zone].sensorId, sensorId) == 0;
+    if (hit) out = s_zones.z[zone];
+    portEXIT_CRITICAL(&s_zonesMux);
+    return hit;
+}
 
 // ---------------------------------------------------------------------------
 static void copyField(char* dst, size_t cap, JsonVariantConst v) {
@@ -57,7 +77,9 @@ static void adoptLegacyArray(KindleZones& out, JsonArrayConst arr) {
 
 bool kdSlotsLoad(fs::FS& fs, KindleZones& out,
                  const char* outdoorId, const char* indoorId,
-                 const char* path) {
+                 const char* path, uint32_t waitMs) {
+    s_pending = false;
+    s_configured = false;
     // Whatever happens below, the caller ends up with a usable configuration.
     // Starting from the defaults rather than from empty means a parse failure
     // shows the dashboard somebody had before, not a blank page.
@@ -68,8 +90,9 @@ bool kdSlotsLoad(fs::FS& fs, KindleZones& out,
     // StorageTask, so the recovery rename and the quarantine below can land
     // while CSV rows are being appended. A null handle means the pipeline is
     // not up yet and there is nothing to serialise against.
-    MutexGuard guard(fsMutex, pdMS_TO_TICKS(2000));
+    MutexGuard guard(fsMutex, pdMS_TO_TICKS(waitMs));
     if (fsMutex && !guard.isLocked()) {
+        s_pending = true;
         Log.println("[kindle] fs busy: default layout");
         return false;
     }
@@ -84,7 +107,7 @@ bool kdSlotsLoad(fs::FS& fs, KindleZones& out,
     if (!fs.exists(path)) return true;   // never configured — defaults stand
 
     File f = fs.open(path, FILE_READ);
-    if (!f) return true;
+    if (!f) { s_pending = true; return false; }
 
     // rename() will not overwrite, so an earlier quarantine has to go first or
     // every subsequent bad file is left in place and re-read on the next boot.
@@ -105,6 +128,7 @@ bool kdSlotsLoad(fs::FS& fs, KindleZones& out,
     f.close();
     // Out of heap is not a bad file (the size was checked above): keep it.
     if (err == DeserializationError::NoMemory) {
+        s_pending = true;
         Log.printf("[kindle] %s: no memory\n", path);
         return false;
     }
@@ -115,6 +139,7 @@ bool kdSlotsLoad(fs::FS& fs, KindleZones& out,
         return false;
     }
 
+    s_configured = true;
     JsonObjectConst zones = doc["zones"].as<JsonObjectConst>();
     if (zones.isNull()) {
         JsonArrayConst legacy = doc["slots"].as<JsonArrayConst>();
@@ -181,6 +206,13 @@ bool kdSlotsSave(fs::FS& fs, const KindleZones& zones, const char* path) {
         if (s.ink != KINK_BLACK) o["ink"] = s.ink;   // omit when it is the default
     }
 
+    // Out of heap, ArduinoJson leaves values out and says so only here: written
+    // as it is, the file would parse perfectly and be short of places.
+    if (doc.overflowed()) {
+        Log.println("[kindle] out of memory: not saved");
+        return false;
+    }
+
     // Pillar 1.3, which this function did not observe at all: it runs on the
     // async web task (POST /api/kindle/slots) and writes the same volume
     // StorageTask appends CSV rows to. Two writers inside littlefs's metadata
@@ -222,8 +254,11 @@ bool kdSlotsSave(fs::FS& fs, const KindleZones& zones, const char* path) {
     // atomically, so the remove was never needed there; FAT rename refuses an
     // existing target, which is the case the fallback is for. Same shape as
     // ModuleRegistry::saveAll and atomicWrite().
-    if (fs.rename(tmp.c_str(), path)) return true;
-    if (fs.exists(path) && fs.remove(path) && fs.rename(tmp.c_str(), path)) return true;
+    if (fs.rename(tmp.c_str(), path) ||
+        (fs.exists(path) && fs.remove(path) && fs.rename(tmp.c_str(), path))) {
+        s_configured = true;
+        return true;
+    }
 
     Log.printf("[kindle] rename %s failed\n", tmp.c_str());
     fs.remove(tmp.c_str());
@@ -231,8 +266,16 @@ bool kdSlotsSave(fs::FS& fs, const KindleZones& zones, const char* path) {
 }
 
 // ---------------------------------------------------------------------------
-void kdSlotsBegin(fs::FS& fs, const char* outdoorId, const char* indoorId) {
-    kdSlotsLoad(fs, s_zones, outdoorId, indoorId);
+void kdSlotsBegin(fs::FS& fs, const char* outdoorId, const char* indoorId, uint32_t waitMs) {
+    // Aside, and then in one piece: the load starts from the built-in places,
+    // and ProcessingTask is reading these.
+    std::unique_ptr<KindleZones> fresh(new (std::nothrow) KindleZones);
+    if (!fresh) { s_pending = true; return; }
+    kdSlotsLoad(fs, *fresh, outdoorId, indoorId, KINDLE_SLOTS_FILE, waitMs);
+    kdSlotsSet(*fresh);
 }
+
+bool kdSlotsPending()    { return s_pending; }
+bool kdSlotsConfigured() { return s_configured; }
 
 #endif  // FEATURE_KINDLE_DASHBOARD

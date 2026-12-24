@@ -197,6 +197,54 @@ static inline bool renamedTo(const char* posted, const char* dname, const char* 
            (strcmp(dname, posted) == 0 || (sent && strcmp(sent, posted) == 0));
 }
 
+/// Which board posts under a WiFi node's name, by the chip id it sends.
+///
+/// A node starts out with a default name, so two new ones can share it — one
+/// set of readings and one config between two boards, with nothing to say so.
+/// And a node renamed on its own page used to look like a new one, its old
+/// entry left behind.
+///
+/// A second board posting while the first still does is a conflict. One that
+/// posts after the first went quiet is a replacement and takes the name.
+struct DevTrack {
+    static constexpr uint32_t QUIET_MS = 600000UL;
+
+    uint32_t dev;      ///< the board that holds the name, 0 = not known
+    uint32_t devMs;    ///< millis() of its last POST, 0 = none since boot
+    uint32_t otherMs;  ///< millis() of the last POST by another, 0 = none
+
+    /// 0 means never. Not `now | 1`: that is a millisecond ahead of every even
+    /// `now`, and an age taken in the same millisecond wraps to 49 days.
+    static uint32_t stamp(uint32_t now) { return now ? now : 1; }
+
+    /// A POST by `d`. True when the board that holds the name changed.
+    bool seen(uint32_t d, uint32_t now) {
+        if (!d) return false;                      // older firmware does not say
+        if (dev && d != dev) {
+            if (devMs && now - devMs < QUIET_MS) { otherMs = stamp(now); return false; }
+            // Not heard since boot: whichever came first after a restart is
+            // not a reason to hand the name over. Give the holder its time.
+            if (!devMs && now < QUIET_MS) { otherMs = stamp(now); return false; }
+        }
+        const bool changed = d != dev;
+        dev   = d;
+        devMs = stamp(now);
+        if (changed) otherMs = 0;
+        return changed;
+    }
+
+    /// Two boards are posting under this name now.
+    bool conflict(uint32_t now) const {
+        return devMs && otherMs && now - devMs < QUIET_MS && now - otherMs < QUIET_MS;
+    }
+
+    /// `d`, posting under a name nobody holds, is this one renamed. Not while
+    /// two boards share this one: which of them moved is what sorts it out.
+    bool renamedBoard(uint32_t d, uint32_t now) const {
+        return d && d == dev && !conflict(now);
+    }
+};
+
 // ---------------------------------------------------------------------------
 // A node reporting its own config (§0.4, §3, §5 CFG_REPORT)
 // ---------------------------------------------------------------------------

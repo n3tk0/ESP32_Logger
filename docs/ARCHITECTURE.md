@@ -232,9 +232,6 @@ public:
     // Returns number of readings pushed to queue
     int tick(QueueHandle_t sensorQueue, uint32_t now);
 
-    // Reload config at runtime (web UI "save sensors")
-    bool reloadConfig(fs::FS& fs);
-
     int     count()          const;
     ISensor* get(int index);
     ISensor* getById(const char* id);
@@ -786,8 +783,8 @@ synchronised node.
 |---|---|---|---|
 | GET | `/api/kindle/config` | read | How `/kindle` is drawn, plus its build-time width |
 | POST | `/api/kindle/config` | CSRF | Face, weight, clock style, formats, which blocks are drawn (the clock too), the page's shape, its rotation (the FBInk panel's and the browser page's apart), and how often the FBInk reader sets its clock |
-| GET | `/api/kindle/slots` | read | What is in each of the eleven places, plus the layout's own vocabulary |
-| POST | `/api/kindle/slots` | CSRF | Replace the whole layout (JSON body) |
+| GET | `/api/kindle/slots` | read | What is in each of the eleven places, plus the layout's own vocabulary; 503 until they have been read |
+| POST | `/api/kindle/slots` | CSRF | Replace the whole layout (JSON body); 503 until the stored one has been read |
 | GET | `/api/kindle/pkg` | read | The Kindle dashboard package on the SD card, whether it is offered, and every reader seen with its version and update status (`docs/KINDLE_UPDATE.md` §2) |
 | POST | `/api/kindle/pkg` | CSRF | `action=offer` / `stop` offering the package to the readers, or `delete` it (form) |
 | POST | `/api/kindle/pkg/upload` | CSRF | Upload a Kindle dashboard package (multipart, field `pkg`: `esp32dash-kindle-<version>.tar`); checked, then stored unoffered |
@@ -857,9 +854,8 @@ the number came from rather than hunting for a control that does not exist.
 | Method | Route | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/platform_config` | read | Raw `platform_config.json` |
-| POST | `/api/config/platform` | CSRF | Reload sensors + exporters from config |
 | POST | `/api/platform_reload` | CSRF | Trigger live reload + restart |
-| POST | `/save_platform` | CSRF | Write `platform_config.json` (streamed JSON body) |
+| POST | `/save_platform` | CSRF | Replace `platform_config.json` with a streamed JSON body, after checking that it arrived whole and is a configuration. Any refusal is a non-200 with `{"ok":false,"error":…}` and leaves the old file |
 | POST | `/save_device` | CSRF | Device name / id / storage view |
 | POST | `/save_hardware` | CSRF | Pin map / hardware config |
 | POST | `/save_network` | CSRF | Wi-Fi / AP / hostname |
@@ -869,8 +865,8 @@ the number came from rather than hunting for a control that does not exist.
 | POST | `/api/next-id` | CSRF | Generate a device id from the MAC |
 | POST | `/api/regen-id` | CSRF | Legacy alias of `/api/next-id` |
 | GET | `/export_settings` | read | Download all settings as JSON |
-| POST | `/import_settings` | CSRF | Restore settings from an uploaded JSON |
-| POST | `/api/mqtt/ha_discovery` | CSRF | Publish Home Assistant MQTT discovery |
+| POST | `/import_settings` | CSRF | Restore settings from an uploaded JSON (413 above 8 KB) |
+| POST | `/api/mqtt/ha_discovery` | CSRF | Ask ExportTask to publish Home Assistant MQTT discovery: 202 when queued, 409 with the MQTT export off |
 
 **Time**
 
@@ -1074,7 +1070,7 @@ Mutexes:
   fsMutex        serializes ALL filesystem writes (see below) — the single
                  most safety-critical lock in the firmware
   webDataMutex   ProcessingTask (write) ↔ WebTask (read) ring buffer
-  configMutex    Web /api/config/platform POST ↔ SensorTask reload
+  configMutex    config and sensor list: web saves ↔ SensorTask/SlowSensorTask
   wireMutex      ALL I2C buses (SensorManager reads ↔ /api/i2c_scan).
                  Deliberately one lock for both controllers rather than
                  one each: two buses really can run concurrently, but the

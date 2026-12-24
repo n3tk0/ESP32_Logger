@@ -109,6 +109,10 @@ extern bool          shouldRestart;
 extern char          g_restartCause[48];
 /// shouldRestart = true, with the cause for the event log.
 void requestRestart(const char* cause);
+// The same for the software watchdog: the restart counts as a crash (safe
+// mode after RESET_GUARD_MAX in a row) and does not confirm a new firmware.
+void requestFaultRestart(const char* cause);
+extern bool          g_restartIsFault;
 extern unsigned long restartTimer;
 
 // ============================================================================
@@ -185,8 +189,9 @@ extern PendingRtcSet     g_pendingRtcTime;  // written before release-store abov
 // ============================================================================
 // RESTART CIRCUIT BREAKER (Pillar 3.7 / AUDIT FC.4)
 // ----------------------------------------------------------------------------
-// Counts consecutive non-graceful resets in RTC slow memory. If 3+ resets
-// happen without a 60-second healthy uptime in between, setup() enters
+// Counts consecutive non-graceful resets in RTC memory: panics, hardware
+// watchdogs, brownouts and restarts by the software watchdog. If 3+ happen
+// without RESET_GUARD_HEALTHY_MS of uptime in between, setup() enters
 // SAFE_MODE: skips _initPlatform / legacy state-machine, brings up WiFi AP
 // + web server only, so the user can OTA-recover.
 //
@@ -195,6 +200,19 @@ extern PendingRtcSet     g_pendingRtcTime;  // written before release-store abov
 // ============================================================================
 constexpr uint32_t RESET_GUARD_MAGIC = 0x57415445;  // "WATE"
 
-extern RTC_DATA_ATTR uint32_t g_resetMagic;
-extern RTC_DATA_ATTR uint32_t g_consecutiveResets;
+constexpr uint32_t RESET_GUARD_MAX = 3;
+// Longer than the software watchdog needs to notice a stuck task (60 s of
+// grace and 30 s of silence, TaskManager::checkHealth): at 60 s the count was
+// cleared before that watchdog could ever fire.
+constexpr uint32_t RESET_GUARD_HEALTHY_MS = 180000;
+// Safe mode has no exports, no logging and no client WiFi. With nobody on its
+// access point for this long, a normal start is tried again.
+constexpr uint32_t SAFE_MODE_RETRY_MS = 30UL * 60000UL;
+
+extern uint32_t g_resetMagic;
+extern uint32_t g_consecutiveResets;
+// Safe mode and the first-run wizard run as an access point whatever the
+// network settings say. A flag, not config.network.wifiMode: any save made
+// from there wrote that change into the settings.
+extern bool     g_forceApMode;
 extern bool                    g_safeMode;

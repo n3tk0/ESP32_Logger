@@ -76,6 +76,11 @@ void nodeCfgPutSummary(JsonObject node, bool espnow, const char* name, uint8_t i
 /// that predates §3) is ignored entirely.
 void nodeCfgIngest(const char* node, JsonObjectConst body, JsonObject reply);
 
+/// A node reports under another name from now on. Kept for loop(), which
+/// makes the sensors follow (NodeCfgApi.cpp). Any task.
+void nodeCfgNoteRename(bool espnow, const char* from, const char* to);
+bool nodeCfgTakeRename(bool& espnow, char from[nodecfg::NODE_NAME_MAX + 1], char to[nodecfg::NODE_NAME_MAX + 1]);
+
 // ── ESP-NOW node (§5), all called from espnowIngestTick() ───────────────────
 
 struct NodeCfgRadio {
@@ -105,7 +110,8 @@ void nodeCfgEspnowAck(uint8_t id, uint16_t rev, bool ok, const char* field, cons
 /// The desired config as the radio carries it (§5: compact, no net, no
 /// secrets, no key). Returns its length, 0 when there is nothing to send or it
 /// does not fit `cap` / EN_CFG_MAX_TOTAL.
-size_t nodeCfgRadioDoc(uint8_t id, char* buf, size_t cap, uint16_t& rev);
+/// `retry` is set when 0 only means "not now" (busy, no heap, a failed read).
+size_t nodeCfgRadioDoc(uint8_t id, char* buf, size_t cap, uint16_t& rev, bool& retry);
 
 /// One DATA2 sample as named readings (§5): probes named through the config
 /// the node last reported, or probe_temp[_N] before it has. Returns how many.

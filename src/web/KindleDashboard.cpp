@@ -21,6 +21,8 @@
 #include "KindleChartBmp.h"             // ChartBmpCtx / ChartBmpReader
 #include "KindleSlotStore.h"            // the configurable slot list
 #include "KindleFlow.h"                 // where everything goes, for what is on the page
+#include "../alerts/AlertEngine.h"       // firingRule
+#include "KindleLast.h"                 // each place's last reading, its age, its caption
 #include "FormArgs.h"                   // queryArg
 #include "KindlePkg.h"                  // PKG_* — the reader's own update
 #include "BlockBuf.h"                   // the payload, in small blocks
@@ -79,13 +81,65 @@ struct KdPageResponse : public StringResponse {
         : StringResponse(200, "text/html", std::move(body)), unit(std::move(u)) {}
 };
 
+// ── Reloading without falling off the page ──────────────────────────────────
+//
+// A META REFRESH ASKS ONCE. If the collector is restarting at that moment, or
+// the WiFi is away, the reader's browser puts its own error page up, and that
+// page never asks again: the dashboard stays dead until somebody walks over.
+// So the page asks first, in the background, and only reloads once something
+// answers; while nothing does it stays up, dimmed after the second miss, with
+// the time it is from across its top. ES3, for the reader's old WebKit. A
+// browser with no script keeps the meta refresh.
+//
+// Any status counts as an answer: what is asked is whether there is a collector
+// there. On a turned page the strip goes
+// into the turned box, or it would be upside down. S, T and L come before it:
+// seconds, the page's time, and the words in front of that.
+static const char KD_RELOAD_JS[] PROGMEM =
+    "(function(){var f=0;function bad(){if(++f==2&&T){var e=document.createElement('div');"
+    "e.style.cssText='position:absolute;left:0;top:0;width:100%;background:#000;color:#fff;"
+    "font:bold 26px serif;text-align:center;padding:8px 0';"
+    "e.appendChild(document.createTextNode(L+' '+T));"
+    "var b=document.body,r=b.firstChild,i;if(!r||r.className!='rot')r=b;"
+    "for(i=0;i<r.childNodes.length;i++)if(r.childNodes[i].style)r.childNodes[i].style.opacity='.45';"
+    "r.appendChild(e)}"
+    "setTimeout(ask,15000)}"
+    "function ask(){var x=new XMLHttpRequest(),d=0,k=setTimeout(function(){end(0)},20000);"
+    "function end(ok){if(d)return;d=1;clearTimeout(k);if(ok)location.reload();"
+    "else{try{x.abort()}catch(e){}bad()}}"
+    "x.onreadystatechange=function(){if(x.readyState==4)end(x.status)};"
+    "try{x.open('HEAD','/kindle/up?'+new Date().getTime(),true);x.send()}catch(e){end(0)}}"
+    "setTimeout(ask,S*1000)})()</script>";
+
+static void kdReloadAfter(String& p, uint32_t sec, const char* shownAt) {
+    p += F("<noscript><meta http-equiv=\"refresh\" content=\"");
+    p += sec;
+    p += F("\"></noscript><script>var S=");
+    p += sec;
+    p += F(",T='");
+    p += shownAt;
+    p += F("',L='");
+    p += kdT("No link since", "Няма връзка от");
+    p += F("';");
+    p += FPSTR(KD_RELOAD_JS);
+}
+
 // No unit, or no heap for the page: a page that asks again in a few seconds.
 // A browser shows a bare 503 as an error and stays on it; the e-ink page has
 // nobody standing by to press reload.
 static void kdSendBusyPage(AsyncWebServerRequest* req) {
-    AsyncWebServerResponse* res = req->beginResponse(503, "text/html",
-        "<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"5\">"
-        "</head><body></body></html>");
+    // Small, and still a page that asks again if it comes out short of heap:
+    // the refresh is the first thing in it.
+    String p;
+    p.reserve(1200);
+    p += F("<!DOCTYPE html><html><head>");
+    kdReloadAfter(p, 5, "");
+    p += F("</head><body></body></html>");
+    // A String out of heap drops what does not fit: half a script reloads
+    // nothing, and this one line always does.
+    if (!p.endsWith("</html>"))
+        p = "<meta http-equiv=\"refresh\" content=\"5\">";
+    AsyncWebServerResponse* res = req->beginResponse(503, "text/html", p);
     if (!res) { req->send(503); return; }
     res->addHeader("Retry-After", String(heapBudgetRetryAfter()));
     res->addHeader("Cache-Control", "no-store");
@@ -94,7 +148,7 @@ static void kdSendBusyPage(AsyncWebServerRequest* req) {
 
 static void kdForecastKeysEmpty(Print* s) {
     s->print("FC_SUMMARY=\"\"\nFC_CODE=-1\nFC_ICON=-1\nFC_HIGH=\nFC_LOW=\n"
-             "FC_WIND=\nFC_AGE=\"\"\nFC_SUMMARY_ADVW=0\n");
+             "FC_WIND=\nFC_AGE=\"\"\nFC_AGE_MIN=\nFC_SUMMARY_ADVW=0\n");
     for (int i = 0; i < KD_FC_COLS; i++)
         s->printf("FC%d_LABEL=\"\"\nFC%d_LABELW=0\nFC%d_CODE=-1\nFC%d_ICON=-1\n"
                   "FC%d_TEMP=\nFC%d_TEMPW=0\nFC%d_LOW=\n", i, i, i, i, i, i, i);
@@ -386,13 +440,6 @@ static Latest latestOf(const char* sensorId, const char* metric) {
     return out;
 }
 
-/// The reading a slot names, with the same humidity preference the fixed
-/// zones have always applied: a self-heating-corrected figure when the sensor
-/// publishes one. Routed through here rather than through latestOf() directly
-/// so a slot configured as plain "humidity" gets the corrected value, which is
-/// what the reader means and what the page used to show.
-static Latest slotReading(const KindleSlot& s);
-
 // The humidity to show, preferring the self-heating-corrected figure.
 //
 // A BME280 or BME688 on a board that runs WiFi reads warm, and relative
@@ -411,9 +458,58 @@ static Latest humidityOf(const char* sensorId) {
     return latestOf(sensorId, "humidity");
 }
 
-static Latest slotReading(const KindleSlot& s) {
-    if (strcmp(s.metric, "humidity") == 0) return humidityOf(s.sensorId);
-    return latestOf(s.sensorId, s.metric);
+// The last reading of each place, kept for as long as the collector is up —
+// see KindleLast.h for what the ring alone got wrong. Written by
+// ProcessingTask and read by the web task, a few words at a time.
+static KdLast       s_last[KZ_COUNT];
+static portMUX_TYPE s_lastMux = portMUX_INITIALIZER_UNLOCKED;
+
+/// Seconds since boot. Not millis(), which starts again after 49 days.
+static uint32_t kdUptime() { return (uint32_t)(esp_timer_get_time() / 1000000); }
+
+void kindleNoteReading(const SensorReading& r) {
+    const uint32_t up = kdUptime();
+    KindleSlot sl;
+    for (int i = 0; i < KZ_COUNT; i++) {
+        if (!kdSlotFor(i, r.sensorId, sl)) continue;
+        portENTER_CRITICAL(&s_lastMux);
+        kdLastOffer(s_last[i], sl, r.sensorId, r.metric, r.unit, r.value, r.timestamp, up);
+        portEXIT_CRITICAL(&s_lastMux);
+    }
+}
+
+/// What a place shows, and into `age` how old it is.
+static Latest slotReading(int zone, const KindleSlot& s, uint32_t now, uint32_t& age) {
+    const uint32_t key = kdLastKey(s);
+    portENTER_CRITICAL(&s_lastMux);
+    const KdLast e = s_last[zone];
+    portEXIT_CRITICAL(&s_lastMux);
+    if (e.key == key) {
+        Latest out;
+        out.value = e.value;
+        out.ts    = e.ts;
+        out.ok    = true;
+        memcpy(out.unit, e.unit, sizeof(out.unit));
+        age = kdHeardAge(e.ts, now, e.heard, kdUptime());
+        return out;
+    }
+    // A place just pointed at a sensor that has not reported since.
+    const Latest out = strcmp(s.metric, "humidity") == 0 ? humidityOf(s.sensorId)
+                                                         : latestOf(s.sensorId, s.metric);
+    age = kdAgeSec(out.ts, now);
+    return out;
+}
+
+/// How old a reading is, in whichever place it stands.
+static uint32_t kdLastAge(const char* sensorId, const char* metric, uint32_t now) {
+    const KindleZones& zones = kdSlots();
+    for (int i = 0; i < KZ_COUNT; i++)
+        if (!strcmp(zones.z[i].sensorId, sensorId) && !strcmp(zones.z[i].metric, metric)) {
+            uint32_t age;
+            slotReading(i, zones.z[i], now, age);
+            return age;
+        }
+    return kdAgeSec(latestOf(sensorId, metric).ts, now);
 }
 
 // ---------------------------------------------------------------------------
@@ -430,11 +526,13 @@ static Latest slotReading(const KindleSlot& s) {
 static void fmtTemp(char* buf, size_t n, float v, int dec = 1) {
     if (!isfinite(v)) { snprintf(buf, n, "--"); return; }
     snprintf(buf, n, dec ? "%.1f" : "%.0f", (double)v);
+    kdTrimNegZero(buf);
 }
 
 static void fmtInt(char* buf, size_t n, float v) {
     if (!isfinite(v)) { snprintf(buf, n, "--"); return; }
     snprintf(buf, n, "%.0f", (double)v);
+    kdTrimNegZero(buf);
 }
 
 
@@ -529,6 +627,20 @@ static constexpr int KD_CHART_FINE_HOURS = 2;
 // drawn to a scale of its own, with its values down the right (`own`).
 static_assert(KCHART_PLACES == KZ_COUNT, "KindleConfig::chartA/B count the places");
 
+/// The alert firing on one reading: "> 25" into `out`, in the unit the page
+/// prints the metric in, and the limit as it is measured. Untouched for none.
+/// A plain humidity is drawn as the corrected one, so a rule on either is its.
+static void kdAlertFor(const char* id, const char* metric, uint32_t now, uint8_t pressUnit,
+                       char* out, size_t n, float* limit = nullptr) {
+    char  op[4];
+    float v;
+    if (!alertEngine.firingRule(id, metric, now, op, v) &&
+        !(strcmp(metric, "humidity") == 0 &&
+          alertEngine.firingRule(id, "humidity_amb", now, op, v))) return;
+    if (limit) *limit = v;
+    kdAlertText(out, n, op, strcmp(metric, "pressure") == 0 ? kdPressureValue(v, pressUnit) : v);
+}
+
 struct KdChartPick {
     const char* id[2];
     const char* metric[2];
@@ -536,6 +648,8 @@ struct KdChartPick {
     bool        on[2];
     bool        own;        ///< the second line on its own scale
     uint8_t     pressUnit;  ///< KPRESS_*, for a pressure's axis
+    float       limit[2];   ///< a firing alert's, as measured, or NaN
+    char        alert[2][12];   ///< and as it is said, or "" — kdChartAlerts()
 };
 
 static void kdChartPick(const KindleConfig& skin, KdChartPick& p) {
@@ -544,6 +658,8 @@ static void kdChartPick(const KindleConfig& skin, KdChartPick& p) {
         p.id[s]     = s ? indoorSensorId() : outdoorSensorId();
         p.metric[s] = "temperature";
         p.label[s]  = nullptr;
+        p.limit[s]  = NAN;
+        p.alert[s][0] = '\0';
         p.on[s]     = !(s && v == KCHART_NONE);
         if (v >= 1 && v <= KZ_COUNT && kdSlots().z[v - 1].used()) {
             const KindleSlot& sl = kdSlots().z[v - 1];
@@ -552,6 +668,29 @@ static void kdChartPick(const KindleConfig& skin, KdChartPick& p) {
     }
     p.own = p.on[1] && strcmp(p.metric[0], p.metric[1]) != 0;
     p.pressUnit = skin.pressureUnit;
+}
+
+static uint32_t kdLastAge(const char* sensorId, const char* metric, uint32_t now);
+
+/// The alerts firing on what the two lines show, for the chart's heading and
+/// its rules.
+static void kdChartAlerts(KdChartPick& p, uint32_t now) {
+    for (int s = 0; s < 2; s++)
+        if (p.on[s] && kdAgeState(kdLastAge(p.id[s], p.metric[s], now)) == KDA_FRESH)
+            kdAlertFor(p.id[s], p.metric[s], now, p.pressUnit, p.alert[s], sizeof(p.alert[s]), &p.limit[s]);
+}
+
+/// "СРЕДНО НАВЪН > 30", for beside the chart's heading; empty for none. The
+/// first line's when both have one: there is room for one.
+static void kdChartAlertText(char* out, size_t n, const KdChartPick& p) {
+    out[0] = '\0';
+    const int s = p.alert[0][0] ? 0 : 1;
+    if (!p.alert[s][0]) return;
+    char t[64];
+    snprintf(t, sizeof(t), "%s %s",
+             p.label[s] ? p.label[s] : s ? kdT("inside", "вътре") : kdT("outside", "навън"),
+             p.alert[s]);
+    kdUpperUtf8(out, n, t);
 }
 
 /// The two lines' hours, as the ring holds them. haveB is false for none.
@@ -707,6 +846,13 @@ static void appendChart(String& out,
             }
             i = j + 1;
         }
+    }
+
+    // The limit of a firing alert, dashed, where the scale reaches it.
+    for (int k = 0; k < 2; k++) {
+        const int y = k ? (haveB ? chartLimitY(pk.limit[1], loB, hiB, T, B) : -1)
+                        : chartLimitY(pk.limit[0], lo, hi, T, B);
+        if (y >= 0) kdSvgLine(out, "alr", L, y, R, y);
     }
 
     // Mean lines on top of the band.
@@ -906,6 +1052,19 @@ static void appendEscaped(String& out, const char* s) {
 }
 
 
+/// Noon of the day `off` days from the one in `today`. BY THE CALENDAR, not by
+/// 86400 seconds: a day is 23 or 25 hours long twice a year, and late in the
+/// evening of that week a date came out one off. mktime() carries month and
+/// year ends.
+static time_t kdDayAt(const struct tm& today, int off) {
+    struct tm d = today;
+    d.tm_mday += off;
+    d.tm_hour = 12;
+    d.tm_min = d.tm_sec = 0;
+    d.tm_isdst = -1;
+    return mktime(&d);
+}
+
 // ---------------------------------------------------------------------------
 // Week strip
 // ---------------------------------------------------------------------------
@@ -934,8 +1093,8 @@ static void appendWeek(String& out, uint32_t now, bool rule = true) {
     // the row — so name both. Taken from Monday and Sunday rather than from
     // today, since today may be either side of the boundary.
     struct tm mv, sv;
-    const time_t monday = t - (time_t)todayIdx * 86400;
-    const time_t sunday = monday + 6 * 86400;
+    const time_t monday = kdDayAt(tmv, -todayIdx);
+    const time_t sunday = kdDayAt(tmv, 6 - todayIdx);
     if (localtime_r(&monday, &mv) != nullptr && localtime_r(&sunday, &sv) != nullptr) {
         // Beside the clock on the landscape page, with nothing over it to
         // separate it from.
@@ -951,11 +1110,9 @@ static void appendWeek(String& out, uint32_t now, bool rule = true) {
         out += F("<div class=\"rule\"></div>");
     }
 
-    // Walk back to Monday in whole days. Doing it on the epoch rather than on
-    // tm_mday keeps month and year ends correct for free.
     out += F("<table class=\"wk\"><tr>");
     for (int i = 0; i < 7; i++) {
-        const time_t day = t + (time_t)(i - todayIdx) * 86400;
+        const time_t day = kdDayAt(tmv, i - todayIdx);
         struct tm dv;
         if (localtime_r(&day, &dv) == nullptr) continue;
         out += F("<td class=\"");
@@ -1132,12 +1289,13 @@ void handleKindleGraph(AsyncWebServerRequest* req) {
 
     const uint32_t now = (uint32_t)time(nullptr);
     // The desk chart's two lines, as /kindle/data labels them; a line alone
-    // is one series — a grid place's own, or the wall's headline line, which
-    // is the outdoor temperature whatever the desk chart draws.
+    // is one series — a grid place's own, or the headline's.
     KdChartPick pick;
     kdChartPick(skin, pick);
     if (line) {
         pick.on[1] = false;
+        // The headline's own reading, whatever it was set to.
+        if (!zs && kdSlots().z[KZ_HERO].used()) zs = &kdSlots().z[KZ_HERO];
         pick.id[0] = zs ? zs->sensorId : outdoorSensorId();
         pick.metric[0] = zs ? zs->metric : "temperature";
     }
@@ -1147,6 +1305,10 @@ void handleKindleGraph(AsyncWebServerRequest* req) {
     if (!zs && kdChartWantsFine(st->ctx.tOut, st->ctx.tIn, st->ctx.haveOut, st->ctx.haveIn))
         kdChartUseFine(now, pick, st->ctx.tOut, st->ctx.tIn, st->ctx.haveOut, st->ctx.haveIn);
     st->ctx.lineOnly = line;
+    if (!line) {
+        kdChartAlerts(pick, now);
+        memcpy(st->ctx.limit, pick.limit, sizeof(pick.limit));
+    }
     {   // ?inv=1 (not 0): the same line for a black plate.
         const String* inv = queryArg(req, "inv");
         st->ctx.lineInv = line && inv && inv->toInt() != 0;
@@ -1256,6 +1418,13 @@ static void kdShellInt(Print* s, const char* key, long v) {
     s->print('\n');
 }
 
+/// The same for a measurement: rounded, and empty when there is none.
+static void kdShellRound(Print* s, const char* key, float v) {
+    if (isfinite(v)) { kdShellInt(s, key, (long)lroundf(v)); return; }
+    s->print(key);
+    s->print("=\n");
+}
+
 /// The same for the unsigned values (%u, %lu) — advance widths, epoch seconds.
 static void kdShellUint(Print* s, const char* key, unsigned long v) {
     s->print(key);
@@ -1288,6 +1457,10 @@ struct KdResolved {
     const char* arrow;      ///< a literal from KD_TEND_ARROWS[]
     bool        ok;
     uint32_t    ts;
+    uint32_t    age;        ///< seconds, 0 when it cannot be said
+    char        alert[12];  ///< "> 25" while an alert on it is firing, or ""
+    uint8_t     state;      ///< KdAge. KDA_GONE is drawn as a dash, and `text`
+                            ///< is then only what the place is sized by
 };
 
 // kdAdvanceMille() — how wide a string comes out, in thousandths of the type
@@ -1301,8 +1474,14 @@ struct KdResolved {
 /// rule, the unit conversion, the rounding and the tendency happen here once.
 /// Two copies of this would be two chances to show a different number depending
 /// on which screen you were looking at.
-static void kdResolveZones(const KindleConfig& skin, KdResolved out[KZ_COUNT]) {
+/// A PLACE KEEPS ITS POSITION WITHOUT A READING, once the reader has set the
+/// places up: closing up behind a node that stopped put the indoor temperature
+/// where the outdoor one stands, and it read as it. The built-in places still
+/// close up — nobody chose those, and a board with no AQI sensor should not
+/// draw a dash for one.
+static void kdResolveZones(const KindleConfig& skin, KdResolved out[KZ_COUNT], uint32_t now) {
     const KindleZones& zones = kdSlots();
+    const bool hold = kdSlotsConfigured();
 
     for (int i = 0; i < KZ_COUNT; i++) {
         out[i] = KdResolved{};      // zeroes unit[], which is an empty string
@@ -1312,17 +1491,27 @@ static void kdResolveZones(const KindleConfig& skin, KdResolved out[KZ_COUNT]) {
         const KindleSlot& sl = zones.z[i];
         if (!sl.used()) continue;
 
-        const Latest rd = slotReading(sl);
-        if (!rd.ok) continue;
+        uint32_t age;
+        Latest rd = slotReading(i, sl, now, age);
+        const bool have = rd.ok && isfinite(rd.value);
+        if (!have) {
+            if (!hold) continue;
+            rd = Latest();
+            rd.value = 0.0f;
+            age = 0;
+        }
+        out[i].age   = age;
+        out[i].state = have ? kdAgeState(out[i].age) : (uint8_t)KDA_GONE;
+        const bool gone = out[i].state == KDA_GONE;
 
-        float       v    = rd.value;
+        float       v    = gone ? 0.0f : rd.value;
         const char* unit = rd.unit;
         int         dec  = kdSlotDecimals(sl);
 
         // Pressure is the one metric the reader can re-unit, so it is the one
         // whose stored hPa is not what gets printed.
         if (strcmp(sl.metric, "pressure") == 0) {
-            v    = kdPressureValue(rd.value, skin.pressureUnit);
+            v    = kdPressureValue(v, skin.pressureUnit);
             unit = kdPressureUnitLabel(skin.pressureUnit);
             dec  = kdPressureDecimals(skin.pressureUnit);
         } else if (strcmp(sl.metric, "temperature") == 0) {
@@ -1334,6 +1523,7 @@ static void kdResolveZones(const KindleConfig& skin, KdResolved out[KZ_COUNT]) {
         }
 
         snprintf(out[i].text, sizeof(out[i].text), "%.*f", dec, (double)v);
+        kdTrimNegZero(out[i].text);
         // The display unit, which is not always the sensor's: a temperature
         // wants the degree sign the page has always shown, not the pipeline's
         // machine-readable "C". Pressure is the exception — it was re-united
@@ -1347,15 +1537,21 @@ static void kdResolveZones(const KindleConfig& skin, KdResolved out[KZ_COUNT]) {
         out[i].ok    = true;
         out[i].ts    = rd.ts;
 
+        // Only a reading that is still coming: a rule goes on firing after its
+        // sensor has stopped.
+        if (out[i].state == KDA_FRESH)
+            kdAlertFor(sl.sensorId, sl.metric, now, skin.pressureUnit,
+                       out[i].alert, sizeof(out[i].alert));
+
         // The three-hour tendency, for the place that asked for one. Pressure
         // is the only metric it is defined for — a rising AQI is a number going
         // up, a rising barometer is a forecast — so the flag is quietly ignored
         // elsewhere rather than drawing an arrow that means nothing.
-        if ((sl.flags & KSLOTF_TREND) && (skin.showFlags & KSHOW_TENDENCY) &&
+        if (out[i].state == KDA_FRESH &&
+            (sl.flags & KSLOTF_TREND) && (skin.showFlags & KSHOW_TENDENCY) &&
             strcmp(sl.metric, "pressure") == 0) {
             TrendRing::Hour h[TrendRing::HOURS];
-            if (trendRing.series(sl.sensorId, "pressure",
-                                 (uint32_t)time(nullptr), h)) {
+            if (trendRing.series(sl.sensorId, "pressure", now, h)) {
                 const Tendency t = pressureTendency(h);
                 if (t.have) out[i].arrow = KD_TEND_ARROWS[t.idx];
             }
@@ -1381,6 +1577,18 @@ static void kdSubLine(char* buf, size_t n, const KindleConfig& skin,
     const KindleSlot&  sl    = zones.z[KZ_HERO];
     size_t at = 0;
 
+    // Nothing to range over: the line says since when there has been no reading.
+    if (hero.ok && hero.state == KDA_GONE) {
+        if (hero.age) {
+            char ago[20];
+            kdAgeShort(ago, sizeof(ago), hero.age);
+            snprintf(buf, n, KD_T("no data for %s", "няма данни от %s"), ago);
+        } else {
+            snprintf(buf, n, "%s", KD_T("no reading", "няма данни"));
+        }
+        return;
+    }
+
     if ((skin.showFlags & KSHOW_RANGE) && sl.used()) {
         TrendRing::Hour h[TrendRing::HOURS];
         float mn, mx;
@@ -1388,17 +1596,21 @@ static void kdSubLine(char* buf, size_t n, const KindleConfig& skin,
             windowExtremes(h, mn, mx)) {
             const int dec = (strcmp(sl.metric, "temperature") == 0)
                           ? skin.tempDecimals : kdSlotDecimals(sl);
-            at += snprintf(buf + at, n - at, "%.*f %s %.*f%s",
-                           dec, (double)mn, KD_T("to", "до"),
-                           dec, (double)mx, hero.unit ? hero.unit : "");
+            char lo[16], hi[16];
+            snprintf(lo, sizeof(lo), "%.*f", dec, (double)mn);
+            snprintf(hi, sizeof(hi), "%.*f", dec, (double)mx);
+            kdTrimNegZero(lo);
+            kdTrimNegZero(hi);
+            at += snprintf(buf + at, n - at, "%s %s %s%s",
+                           lo, KD_T("to", "до"), hi, hero.unit);
             if (at >= n) { buf[n - 1] = '\0'; return; }
         }
     }
 
     // The age, and only when it is worth saying. A reading a minute old is
     // current; one an hour old is the thing the reader needs to know about.
-    if ((sl.flags & KSLOTF_AGE) && hero.ok && hero.ts && now > hero.ts) {
-        const uint32_t mins = (now - hero.ts) / 60u;
+    if (((sl.flags & KSLOTF_AGE) || hero.state == KDA_OLD) && hero.ok && hero.age) {
+        const uint32_t mins = hero.age / 60u;
         if (mins >= 2) {
             const char* sep = at ? "  ·  " : "";
             if (mins < 60)
@@ -1411,6 +1623,55 @@ static void kdSubLine(char* buf, size_t n, const KindleConfig& skin,
     }
     buf[n - 1] = '\0';
 }
+
+/// What a place's caption carries after it: the limit of an alert that is
+/// firing, " > 25"; or the reading's age, " · 35 мин", always once it is old and
+/// from two minutes when the place asked for it; or nothing.
+static void kdCapAge(char* out, size_t n, const KdResolved& r, const KindleSlot& sl) {
+    out[0] = '\0';
+    if (r.alert[0]) { snprintf(out, n, " %s", r.alert); return; }
+    if (!r.ok || !r.age) return;
+    if (r.state == KDA_FRESH && (!(sl.flags & KSLOTF_AGE) || r.age < 120u)) return;
+    char a[20];
+    kdAgeShort(a, sizeof(a), r.age);
+    snprintf(out, n, " \xC2\xB7 %s", a);
+}
+
+/// Whether a place is drawn white on black: it was set so, or an alert on it is
+/// firing. The headline's plate is under the value beside it as well.
+static bool kdPlated(const KdResolved* res, int zone) {
+    return (kdSlots().z[zone].flags & KSLOTF_INV) || res[zone].alert[0] ||
+           (zone == KZ_HERO && res[KZ_BIG].alert[0] && (config.kindle.showFlags & KSHOW_BIG));
+}
+
+/// The outdoor heading, with the alert on the headline or on the value beside
+/// it, neither of which has a caption: "НАВЪН > 30", "НАВЪН · ВЛАЖНОСТ > 80".
+static void kdGroupOutText(char* out, size_t n, const KdResolved* res) {
+    const bool big = !res[KZ_HERO].alert[0] && res[KZ_BIG].alert[0] &&
+                     (config.kindle.showFlags & KSHOW_BIG);
+    const KdResolved& r = res[big ? KZ_BIG : KZ_HERO];
+    snprintf(out, n, "%s%s%s%s%s", kdGroupOutLabel(kdSlots()),
+             big ? " \xC2\xB7 " : "", big ? r.label : "", r.alert[0] ? " " : "", r.alert);
+}
+
+/// The indoor heading, with the first reading's age or alert after it: that one
+/// has no caption of its own to carry it.
+static void kdGroupInText(char* out, size_t n, const KdResolved* res,
+                          const uint8_t* used, int cnt) {
+    char age[28];
+    age[0] = '\0';
+    if (cnt > 0) kdCapAge(age, sizeof(age), res[used[0]], kdSlots().z[used[0]]);
+    snprintf(out, n, "%s%s", kdGroupInLabel(kdSlots()), age);
+}
+
+/// A caption as it is drawn: upper case, its age or its unit after it, and as
+/// large as its cell lets it be. ONE FOR BOTH RENDERERS, and worked out here:
+/// neither the browser page nor the panel can measure what it drew.
+struct KdCap {
+    char    text[64];      ///< the label and its age, upper case
+    char    unit[12];      ///< the wall grid's unit, for after " / "
+    uint8_t sz;            ///< design px
+};
 
 // ---------------------------------------------------------------------------
 // The shell renderer's half
@@ -1440,6 +1701,8 @@ static uint16_t kdPlaceAdvance(const KindleConfig& skin, const KindleSlot& sl,
                                bool capArrow = false) {
     const bool arrow = !capArrow && (sl.flags & KSLOTF_TREND) &&
                        (skin.showFlags & KSHOW_TENDENCY) && strcmp(sl.metric, "pressure") == 0;
+    // `text` is a zero at the place's own decimals when there is no reading, so
+    // a sensor going quiet does not resize the row it stands in.
     return firstIn ? kdFlowFirstInAdvance(sl.metric, r.text, r.unit, arrow)
                    : kdFlowWorstAdvance(sl.metric, r.text, r.unit, arrow);
 }
@@ -1514,7 +1777,7 @@ static KdFlow kdFlowFor(const KindleConfig& skin, const KdResolved res[KZ_COUNT]
 /// before the places are.
 struct KdRender {
     KdResolved res[KZ_COUNT];
-    char       sub[64];
+    char       sub[96];
     KdFlow     flow;
     bool       chartFine = false;   ///< the first two hours — kdChartWantsFine()
     KdChartPick chart;              ///< the chart's two lines — kdChartPick()
@@ -1544,6 +1807,51 @@ static void kdWallUnits(KdRender& r) {
     }
 }
 
+/// How wide a captioned place's cell is: the grid's by the row it is on, the
+/// indoor ones' by how the layout set them. 0 for a place with no caption.
+static int kdCellW(const KdRender& r, int zone) {
+    const KdFlow& f = r.flow;
+    bool visible[KZ_COUNT];
+    kdZoneVisibility(r.res, visible);
+    uint8_t used[KZ_GRID_COUNT];
+    if (kdZoneIsGrid((uint8_t)zone)) {
+        const int n = kdGridUsed(kdSlots(), visible, used);
+        for (int row = 0, at = 0; row < f.gridNRows; at += f.gridRows[row++])
+            for (int c = 0; c < f.gridRows[row] && at + c < n; c++)
+                if (used[at + c] == zone) return f.colLW / f.gridRows[row] - (f.wall ? 24 : 8);
+        return 0;
+    }
+    const int n = kdIndoorUsed(kdSlots(), visible, used);
+    if (n < 2 || used[0] == zone) return 0;
+    if (f.inVcol) return f.inW - 6;
+    const int side = f.inW - f.inW * f.inW1Pm / 1000;
+    return (f.inCol ? side : side / (n - 1)) - 6;
+}
+
+static KdCap kdCaption(const KdRender& r, int zone) {
+    KdCap c;
+    const KindleSlot& sl = kdSlots().z[zone];
+    const KdResolved& z  = r.res[zone];
+    const char* arrow = r.flow.wall && kdZoneIsGrid((uint8_t)zone) ? z.arrow : "";
+    char age[28], tail[32], label[64];
+    kdCapAge(age, sizeof(age), z, sl);
+    c.unit[0] = '\0';
+    // The age takes the unit's room on the wall page: both do not fit, and an
+    // old "1010" is still a pressure under its own name.
+    if (kdZoneIsGrid((uint8_t)zone) && !age[0])
+        memcpy(c.unit, r.capUnit[zone - KZ_G1], sizeof(c.unit));
+    if (c.unit[0]) snprintf(tail, sizeof(tail), " / %s", c.unit);
+    else           kdUpperUtf8(tail, sizeof(tail), age);
+    kdUpperUtf8(label, sizeof(label) - 24, z.label ? z.label : "");
+    c.sz = r.flow.labSz;
+    const int w = kdCellW(r, zone);
+    if (w > 0)
+        c.sz = (uint8_t)kdCaptionFit(label, sizeof(label), tail, arrow && *arrow, w,
+                                     r.flow.labSz, r.flow.wall ? 14 : 11);
+    snprintf(c.text, sizeof(c.text), "%s%s", label, c.unit[0] ? "" : tail);
+    return c;
+}
+
 #ifdef MODULE_FORECAST_ENABLED
 /// The wall page's high and low as large as what they print lets them be:
 /// the layout sized them for the widest, "-10°/-20°", and "14°/3°" is half
@@ -1569,11 +1877,16 @@ static void kdWallFcFit(KdFlow& f) {
 static void kdRenderBegin(KdRender& r, const KindleConfig& skin, uint32_t now,
                           bool standalone, bool html, bool land, bool inCol = true,
                           bool wall = false) {
-    kdResolveZones(skin, r.res);
+    kdResolveZones(skin, r.res, now);
     kdSubLine(r.sub, sizeof(r.sub), skin, r.res[KZ_HERO], now);
     // Before the layout, which then sizes the grid by its figures alone.
     if (wall && !land) kdWallUnits(r);
     r.flow = kdFlowFor(skin, r.res, standalone, r.sub[0] != '\0', html, land, inCol, wall);
+    // The line under the headline, inside the headline's width.
+    if (const unsigned adv = kdAdvanceMille(r.sub)) {
+        const int fit = (int)(r.flow.headW * 100000u / (adv * 105u));
+        if (fit < r.flow.subSz) r.flow.subSz = (uint8_t)kdfMax(11, fit);
+    }
 #ifdef MODULE_FORECAST_ENABLED
     if (wall && !land) kdWallFcFit(r.flow);
 #endif
@@ -1638,8 +1951,14 @@ static void emitZones(Print* s, const KindleConfig& skin,
 
     // Uppercased, because .lab is `text-transform:uppercase` on the page and
     // the panel has no CSS. See kdShellVarUpper().
-    kdShellVarUpper(s, "Z_GROUP_OUT", kdGroupOutLabel(zones));
-    kdShellVarUpper(s, "Z_GROUP_IN",  kdGroupInLabel(zones));
+    char groupOut[72];
+    kdGroupOutText(groupOut, sizeof(groupOut), res);
+    kdShellVarUpper(s, "Z_GROUP_OUT", groupOut);
+    uint8_t inUsed[KZ_INDOOR_COUNT];
+    const int inAll = kdIndoorUsed(zones, visible, inUsed);
+    char groupIn[72];
+    kdGroupInText(groupIn, sizeof(groupIn), res, inUsed, inAll);
+    kdShellVarUpper(s, "Z_GROUP_IN",  groupIn);
 
     kdShellVar(s, "Z_SUB", rd.sub);
     // Its width, for centring it under a headline with nothing beside it.
@@ -1656,12 +1975,21 @@ static void emitZones(Print* s, const KindleConfig& skin,
             up[j] = (k[j] >= 'a' && k[j] <= 'z') ? (char)(k[j] - 32) : k[j];
         up[j] = '\0';
 
+        // A place with nothing to show is sent its dash as the value: every
+        // script draws it where the number would be, and centres it as one.
+        const bool gone = res[i].ok && res[i].state == KDA_GONE;
+        const char* text = gone ? "\xE2\x80\x94" : res[i].ok ? res[i].text : "";
+        const char* unit = gone ? "" : res[i].unit;
+        const KdCap cap  = kdCaption(rd, i);
         snprintf(key, sizeof(key), "Z_%s_VALUE", up);
-        kdShellVar(s, key, res[i].ok ? res[i].text : "");
+        kdShellVar(s, key, text);
         snprintf(key, sizeof(key), "Z_%s_UNIT", up);
-        kdShellVar(s, key, res[i].unit);
+        kdShellVar(s, key, unit);
         snprintf(key, sizeof(key), "Z_%s_LABEL", up);
-        kdShellVarUpper(s, key, res[i].label);
+        kdShellVar(s, key, cap.text);
+        // Only when it had to come down to fit its cell.
+        if (cap.sz != rd.flow.labSz)
+            s->printf("Z_%s_LABSZ=%d\n", up, kdFlowPanel(cap.sz, skin.fbinkResW ? skin.fbinkResW : KINDLE_PAGE_W));
         snprintf(key, sizeof(key), "Z_%s_ARROW", up);
         kdShellVar(s, key, res[i].arrow);
 
@@ -1671,13 +1999,13 @@ static void emitZones(Print* s, const KindleConfig& skin,
         // Extra bold, white on black, and the place's own 24 h line: only
         // when set, as the script forgets all three before each payload.
         if (zones.z[i].flags & KSLOTF_HEAVY) s->printf("Z_%s_HEAVY=1\n", up);
-        if (zones.z[i].flags & KSLOTF_INV)   s->printf("Z_%s_INV=1\n", up);
+        if (kdPlated(res, i)) s->printf("Z_%s_INV=1\n", up);
         if (zones.z[i].flags & KSLOTF_LINE)  s->printf("Z_%s_LINE=1\n", up);
         // The colour NAME, not the level: the shell hands it straight to
         // FBInk's -C, and translating a number there would be a second copy of
         // a mapping that already lives in KindleSlots.h.
         snprintf(key, sizeof(key), "Z_%s_INK", up);
-        kdShellVar(s, key, (i == KZ_BIG && bigDefaultInk && !rd.flow.wall)
+        kdShellVar(s, key, gone ? "GRAY7" : (i == KZ_BIG && bigDefaultInk && !rd.flow.wall)
                            ? "GRAY4" : kdInkFbink(zones.z[i].ink));
 
         // HOW WIDE THE PIECES COME OUT, in thousandths of the type size they
@@ -1688,20 +2016,17 @@ static void emitZones(Print* s, const KindleConfig& skin,
         // FBInk will not say what that width was.
         // The value's figures at KDF_FIG_SIZE — see kdFigAdvance(): at the
         // estimate's 0.5 the unit was drawn onto the last figure.
-        s->printf("Z_%s_VADVW=%u\n", up, kdFigAdvance(res[i].text));
-        s->printf("Z_%s_UADVW=%u\n", up, kdAdvanceMille(res[i].unit));
+        s->printf("Z_%s_VADVW=%u\n", up, gone ? 1000u : kdFigAdvance(text));
+        s->printf("Z_%s_UADVW=%u\n", up, kdAdvanceMille(unit));
         // The caption as the panel prints it, upper case, for a grid row of
         // one, which is centred.
         {
-            char lup[64];
-            kdUpperUtf8(lup, sizeof(lup), res[i].label);
+            char lup[80];
             // On the wall page the grid's unit is on this line, after it.
-            const char* cu = kdZoneIsGrid((uint8_t)i) ? rd.capUnit[i - KZ_G1] : "";
-            if (cu[0]) {
-                const size_t l = strlen(lup);
-                snprintf(lup + l, sizeof(lup) - l, " / %s", cu);
+            snprintf(lup, sizeof(lup), "%s%s%s", cap.text, cap.unit[0] ? " / " : "", cap.unit);
+            if (cap.unit[0]) {
                 snprintf(key, sizeof(key), "Z_%s_CAPUNIT", up);
-                kdShellVar(s, key, cu);
+                kdShellVar(s, key, cap.unit);
             }
             s->printf("Z_%s_LADVW=%u\n", up, kdAdvanceMille(lup));
         }
@@ -1711,8 +2036,8 @@ static void emitZones(Print* s, const KindleConfig& skin,
         // the number alone.
         if (i == KZ_HERO) {
             char whole[40];
-            snprintf(whole, sizeof(whole), "%s%s", res[i].text, res[i].unit);
-            kdShellUint(s, "Z_HERO_ADVW", kdFigAdvance(whole));
+            snprintf(whole, sizeof(whole), "%s%s", text, unit);
+            kdShellUint(s, "Z_HERO_ADVW", gone ? 1000u : kdFigAdvance(whole));
         }
     }
 
@@ -1735,9 +2060,7 @@ static void emitZones(Print* s, const KindleConfig& skin,
     }
     s->print("\"\n");
 
-    uint8_t inUsed[KZ_INDOOR_COUNT];
-    const int inN = (skin.showFlags & KSHOW_INSIDE)
-                  ? kdIndoorUsed(zones, visible, inUsed) : 0;
+    const int inN = (skin.showFlags & KSHOW_INSIDE) ? inAll : 0;
     kdShellZoneList(s, "IN_ZONES", inUsed, inN);
 }
 
@@ -1758,7 +2081,7 @@ static void appendValue(String& p, const KdResolved& r, const KindleSlot& sl,
         p += "dml"[sl.ink - KINK_DARK];
     }
     p += F("\">");
-    if (!r.ok) {
+    if (!r.ok || r.state == KDA_GONE) {
         p += F("<span class=\"dim\">&mdash;</span></span>");
         return;
     }
@@ -1786,24 +2109,41 @@ static void appendValue(String& p, const KdResolved& r, const KindleSlot& sl,
     p += F("</span>");
 }
 
+/// A caption's box, left open for what goes after its text: its own size when
+/// it had to come down to fit, on the same line height so the value under it
+/// stays where its neighbour's is.
+static void kdLabOpen(String& p, const KdCap& c, const KdFlow& f) {
+    p += F("<div class=\"lab\"");
+    if (c.sz != f.labSz) {
+        p += F(" style=\"font-size:");
+        p += kdPx(c.sz);
+        p += F("px;letter-spacing:0;line-height:");
+        p += kdPx(f.wall ? f.labSz : f.labSz * 6 / 5);
+        p += F("px\"");
+    }
+    p += '>';
+    appendEscaped(p, c.text);
+}
+
 /// A captioned cell: the label above, the value under it. The grid and the
 /// indoor row are the same shape at two sizes, so they are one function.
 ///
 /// `wall`: the wall page's grid, whose unit (`capUnit`) and tendency arrow go
 /// on the caption's line — see kdWallUnits().
-static void appendCell(String& p, const KdResolved& r, const KindleSlot& sl,
-                       const char* valueClass, bool caption = true,
-                       const char* capUnit = "", bool wall = false,
+static void appendCell(String& p, const KdRender& rd, int zone,
+                       const char* valueClass, bool caption = true, bool wall = false,
                        const char* lineZone = nullptr, int lineW = 0, int lineH = 0) {
+    const KdResolved& r  = rd.res[zone];
+    const KindleSlot& sl = kdSlots().z[zone];
     const bool capArrow = wall && r.arrow && *r.arrow;
-    const bool inv = sl.flags & KSLOTF_INV;
+    const bool inv = kdPlated(rd.res, zone);
     if (inv) p += F("<div class=\"inv\">");
     if (caption) {
-        p += F("<div class=\"lab\">");
-        appendEscaped(p, r.ok ? r.label : kdSlotLabel(sl));
-        if (capUnit[0] || capArrow) {
+        const KdCap c = kdCaption(rd, zone);
+        kdLabOpen(p, c, rd.flow);
+        if (c.unit[0] || capArrow) {
             p += F(" <span class=\"lu\">");
-            if (capUnit[0]) { p += F("/ "); appendEscaped(p, capUnit); p += ' '; }
+            if (c.unit[0]) { p += F("/ "); appendEscaped(p, c.unit); p += ' '; }
             if (capArrow) p += r.arrow;
             p += F("</span>");
         }
@@ -1840,8 +2180,7 @@ static int appendGridRow(String& p, const KdRender& rd, const uint8_t* used, int
         p += (cols == 1) ? F("<td class=\"c1\" width=\"") : F("<td width=\"");
         p += (int)(100 / cols);
         p += F("%\">");
-        appendCell(p, rd.res[used[at]], zones.z[used[at]], "gv", true,
-                   rd.capUnit[used[at] - KZ_G1], rd.flow.wall,
+        appendCell(p, rd, used[at], "gv", true, rd.flow.wall,
                    rd.flow.wall ? kdZoneKey(used[at]) : nullptr,
                    rd.flow.colLW / cols - 14, rd.flow.gridValSz);
         p += F("</td>");
@@ -1860,8 +2199,12 @@ static void appendOutdoor(String& p, const KindleConfig& skin, const KdRender& r
     const KindleZones& zones = kdSlots();
 
     // ── The outdoor headline ────────────────────────────────────────────────
+    const bool inv = kdPlated(res, KZ_HERO);
+    if (inv) p += F("<div class=\"inv\">");
     p += F("<div class=\"lab\">");
-    appendEscaped(p, kdGroupOutLabel(zones));
+    char head[72];
+    kdGroupOutText(head, sizeof(head), res);
+    appendEscaped(p, head);
     // The battery badge warns about the node feeding this page, so it belongs
     // on this heading — where it has always been.
     if ((skin.showFlags & KSHOW_BATTERY) && batteryWarningActive())
@@ -1885,6 +2228,7 @@ static void appendOutdoor(String& p, const KindleConfig& skin, const KdRender& r
         appendEscaped(p, rd.sub);
         p += F("</div>");
     }
+    if (inv) p += F("</div>");
 
     // ── The grid ────────────────────────────────────────────────────────────
     // Broken into rows the way the layout chose — two side by side, or one
@@ -1956,7 +2300,9 @@ static void appendIndoor(String& p, const KdRender& rd, const bool visible[KZ_CO
             // Upright with no clock there is nothing above it.
             if (rule) p += F("<div class=\"inrule\"></div>");
             p += F("<div class=\"lab\">");
-            appendEscaped(p, kdGroupInLabel(zones));
+            char head[72];
+            kdGroupInText(head, sizeof(head), res, used, n);
+            appendEscaped(p, head);
             p += F("</div><table class=\"inrow\"><tr>");
             // THE FIRST FIELD CARRIES NO CAPTION and spends the line on type
             // instead. The heading directly above it already says which room
@@ -1984,8 +2330,7 @@ static void appendIndoor(String& p, const KdRender& rd, const bool visible[KZ_CO
                     else                   p += ((100 - firstW) / (n - 1));
                     p += F("%\">");
                 }
-                appendCell(p, res[used[i]], zones.z[used[i]],
-                           i == 0 ? "iv iv-1" : "iv", i != 0);
+                appendCell(p, rd, used[i], i == 0 ? "iv iv-1" : "iv", i != 0);
                 if (col && i == 1) continue;
                 if (col && i == 2) p += F("</div>");
                 p += F("</td>");
@@ -2032,6 +2377,7 @@ static void handleKindleData(AsyncWebServerRequest* req) {
     // is rendered start to finish on the async web server's own task, so
     // nothing else is looking at it in between.
     kdLangBegin(config.kindle.lang);
+    kindleSlotsReady();
 
     const Latest outT = latestOf(outdoorSensorId(), "temperature");
     const Latest outH = humidityOf(outdoorSensorId());
@@ -2195,9 +2541,9 @@ static void handleKindleData(AsyncWebServerRequest* req) {
         // device fetches over WiFi every DATA_EVERY minutes.
 
         int wday = (tm.tm_wday + 6) % 7; // 0=Mon..6=Sun
-        time_t monday = t - wday * 86400;
+        time_t monday = kdDayAt(tm, -wday);
         for (int i = 0; i < 7; i++) {
-            time_t day = monday + i * 86400;
+            time_t day = kdDayAt(tm, i - wday);
             struct tm dtm;
             localtime_r(&day, &dtm);
             // Uppercased (.wd-n is text-transform:uppercase) and measured.
@@ -2269,7 +2615,7 @@ static void handleKindleData(AsyncWebServerRequest* req) {
         // one name when the week stays inside a month, two with a dash
         // between them when it straddles the boundary.
         {
-            time_t sunday = monday + 6 * 86400;
+            time_t sunday = kdDayAt(tm, 6 - wday);
             struct tm mv, sv;
             if (localtime_r(&monday, &mv) != nullptr &&
                 localtime_r(&sunday, &sv) != nullptr) {
@@ -2300,8 +2646,10 @@ static void handleKindleData(AsyncWebServerRequest* req) {
     // no forecast rather than a stale one under a layout that has no room for
     // it. One rule, two vintages of reader.
     #ifdef MODULE_FORECAST_ENABLED
-    if (!standalone) {
-        const auto& fc = forecastModule.snapshot();
+    const ForecastModule::Data fc = forecastModule.snapshot();
+    // NOTHING FETCHED YET IS THE EMPTY SET TOO: its temperatures are NaN, and
+    // a NaN made an integer is 2147483647 on this core.
+    if (!standalone && fc.valid) {
         kdShellVar(s, "FC_SUMMARY", forecastSummary(fc));
         // Its width, for the wall page, which sets it as large as its column
         // allows — see draw_forecast_body().
@@ -2313,9 +2661,9 @@ static void handleKindleData(AsyncWebServerRequest* req) {
         // the circled question mark that means "no forecast at all". FC_CODE stays
         // for anything that wants the raw number.
         kdShellInt(s, "FC_ICON", weatherIconCode(fc.code));
-        kdShellInt(s, "FC_HIGH", (int)roundf(fc.highC));
-        kdShellInt(s, "FC_LOW", (int)roundf(fc.lowC));
-        kdShellInt(s, "FC_WIND", (int)roundf(fc.windKph));
+        kdShellRound(s, "FC_HIGH", fc.highC);
+        kdShellRound(s, "FC_LOW", fc.lowC);
+        kdShellRound(s, "FC_WIND", fc.windKph);
 
         // How old the forecast is, formatted here rather than on the panel: the
         // page draws "· 8 мин" beside the wind and the panel drew nothing, so the
@@ -2327,6 +2675,9 @@ static void handleKindleData(AsyncWebServerRequest* req) {
             forecastAgeText(age, sizeof(age), fc.fetchedAt, (uint32_t)time(nullptr));
             kdShellVar(s, "FC_AGE", age);
         }
+        // And as a number, so a reader that has lost this collector can go on
+        // counting instead of repeating the last "8 min" for hours.
+        kdShellUint(s, "FC_AGE_MIN", kdAgeSec(fc.fetchedAt, now) / 60u);
         // Five, whichever way up the page is: the upright page draws the first
         // three and the landscape one all five, and a payload that carried
         // only what this page draws would leave the reader holding the last
@@ -2343,7 +2694,7 @@ static void handleKindleData(AsyncWebServerRequest* req) {
             // panel on the wall said MON/TUE/WED for up to six hours. Which is the
             // exact defect Period::wday was added to remove.
             char oll[24];
-            kdUpperUtf8(oll, sizeof(oll), forecastPeriodLabel(ol));
+            kdUpperUtf8(oll, sizeof(oll), isfinite(ol.tempC) ? forecastPeriodLabel(ol) : "");
             kdShellVarN(s, "FC%d_LABEL", i, oll);
             s->printf("FC%d_LABELW=%u\n", i, kdAdvanceMille(oll));
             s->printf("FC%d_CODE=%d\n", i, ol.code);
@@ -2352,8 +2703,10 @@ static void handleKindleData(AsyncWebServerRequest* req) {
             // The temperature as it is DRAWN, degree included, because .per is
             // centred and what has to be measured is the whole string.
             char olt[12];
-            snprintf(olt, sizeof(olt), "%d°", (int)roundf(ol.tempC));
-            s->printf("FC%d_TEMP=%d\n", i, (int)roundf(ol.tempC));
+            snprintf(olt, sizeof(olt), "%d°", isfinite(ol.tempC) ? (int)roundf(ol.tempC) : 0);
+            // A column with no temperature has no label either, so it is not drawn.
+            if (isfinite(ol.tempC)) s->printf("FC%d_TEMP=%d\n", i, (int)roundf(ol.tempC));
+            else                    s->printf("FC%d_TEMP=\n", i);
             s->printf("FC%d_TEMPW=%u\n", i, kdAdvanceMille(olt));
             if (!isnan(ol.lowC))
                 s->printf("FC%d_LOW=%d\n", i, (int)roundf(ol.lowC));
@@ -2384,6 +2737,7 @@ static void handleKindleData(AsyncWebServerRequest* req) {
     // own English fallback, so an older collector still says something.
     kdShellVar(s, "LBL_NO_CHART", KD_T("No chart yet", "Още няма графика"));
     kdShellVar(s, "LBL_WIND", KD_T("wind", "вятър"));
+    kdShellVar(s, "LBL_KMH", KD_T("km/h", "км/ч"));
     kdShellVar(s, "LBL_TO", KD_T("to", "до"));
 
     // What the panel writes when it cannot reach this collector — which is,
@@ -2393,6 +2747,8 @@ static void handleKindleData(AsyncWebServerRequest* req) {
     // and in the script's English fallback before that. A panel that has never
     // reached its collector is also a panel nobody has set a language on.
     kdShellVar(s, "LBL_OFFLINE", KD_T("Cannot reach", "Няма връзка с"));
+    // Over the last readings, with the time they came after it.
+    kdShellVar(s, "LBL_LOST", KD_T("No link since", "Няма връзка от"));
     kdShellVar(s, "LBL_OFFLINE_HINT",
                KD_T("Check WiFi, or KUAL → Settings → Find collector",
                     "Проверете WiFi, или KUAL → Settings → Find collector"));
@@ -2527,6 +2883,20 @@ static void handleKindleData(AsyncWebServerRequest* req) {
     // A key naming two lines over an empty grid describes a chart that is not
     // there.
     if (chartFine) kdChartUseFine(now, pick, tOut, tIn, haveA, haveB);
+    // The alert on what the chart draws, for a plate beside its heading, and
+    // ALERTS, every one the page shows: the panel draws itself afresh, chart
+    // and all, when that is not what it was.
+    kdChartAlerts(pick, now);
+    {
+        char t[72];
+        kdChartAlertText(t, sizeof(t), pick);
+        kdShellVar(s, "CH_ALERT", t);
+        kdShellUint(s, "CH_ALERTW", kdAdvanceMille(t));
+        String all(t);
+        for (int i = 0; i < KZ_COUNT; i++)
+            if (rd.res[i].alert[0]) { all += ' '; all += kdZoneKey(i); all += rd.res[i].alert; }
+        kdShellVar(s, "ALERTS", all.c_str());
+    }
     kdShellInt(s, "CHART_OUT", (haveA && seriesHasData(tOut)) ? 1 : 0);
     kdShellInt(s, "CHART_IN", (haveB && seriesHasData(tIn))  ? 1 : 0);
 
@@ -2689,6 +3059,13 @@ static void appendChartSection(String& p, const KdRender& rd,
     // between the columns is the separator.
     if (rule) p += F("<div class=\"rule\"></div>");
     p += F("<div class=\"sec\">");
+    char al[72];
+    kdChartAlertText(al, sizeof(al), rd.chart);
+    if (al[0]) {
+        p += F("<span class=\"al\">");
+        appendEscaped(p, al);
+        p += F("</span>");
+    }
     p += rd.chartFine ? kdT("Last 2 hours", "Последните 2 часа")
                       : kdT("Last 24 hours", "Последните 24 часа");
     p += F("</div>");
@@ -2849,7 +3226,8 @@ static void appendWallForecast(String& p, const KdFlow& f) {
         p += kdT("wind", "вятър");
         p += F("<br>");
         p += (int)(d.windKph + 0.5f);
-        p += F(" km/h<br>");
+        p += kdT(" km/h", " км/ч");
+        p += F("<br>");
     }
     char age[16];
     forecastAgeText(age, sizeof(age), d.fetchedAt, (uint32_t)time(nullptr));
@@ -2874,13 +3252,17 @@ static void appendWallBody(String& p, const KindleConfig& skin, uint32_t now,
 
     // ── The headline, across the page ──
     // White on black when it asked to be: a plate under its whole row.
-    const bool hInv = zones.z[KZ_HERO].flags & KSLOTF_INV;
+    const bool hInv = kdPlated(res, KZ_HERO);
     if (hInv)
         kdWallPlate(p, f.colLX - 6, f.groupY - 6, f.headW + 12, f.headRuleY - 4 - (f.groupY - 6));
     // The outdoor line behind the figures, on the plate.
     if (rd.heroLine) appendHeroLine(p, f, hInv);
     kdWallAt(p, "lab", f.colLX, f.groupY, f.headW);
-    appendEscaped(p, kdGroupOutLabel(zones));
+    {
+        char head[72];
+        kdGroupOutText(head, sizeof(head), res);
+        appendEscaped(p, head);
+    }
     if ((skin.showFlags & KSHOW_BATTERY) && batteryWarningActive())
         appendBatteryBadge(p);
     p += F("</div>");
@@ -2927,22 +3309,24 @@ static void appendWallBody(String& p, const KindleConfig& skin, uint32_t now,
         uint8_t used[KZ_INDOOR_COUNT];
         const int n = kdIndoorUsed(zones, visible, used);
         kdWallAt(p, "lab", f.inX, f.inLabY, f.inW);
-        appendEscaped(p, kdGroupInLabel(zones));
+        char head[72];
+        kdGroupInText(head, sizeof(head), res, used, n);
+        appendEscaped(p, head);
         p += F("</div>");
         for (int i = 0; i < n && i < 3; i++) {
             const int y = i == 0 ? f.inValY : (i == 1 ? f.inVal2Y : f.inVal3Y);
             const KdResolved& r = res[used[i]];
             const KindleSlot& sl = zones.z[used[i]];
-            const bool inv = sl.flags & KSLOTF_INV;
+            const bool inv = kdPlated(res, used[i]);
             const int vsz = i == 0 ? f.inValSz1 : f.inValSz;
             if (inv) {
                 const int top = i ? y - f.labSz - 10 : y - 6;
                 kdWallPlate(p, f.inX - 6, top, f.inW, y + vsz + 6 - top);
             }
             if (i) {
-                kdWallAt(p, "lab", f.inX, y - f.labSz - 4, f.inW);
-                appendEscaped(p, r.ok ? r.label : kdSlotLabel(sl));
-                p += F("</div>");
+                kdWallAt(p, "", f.inX, y - f.labSz - 4, f.inW);
+                kdLabOpen(p, kdCaption(rd, used[i]), f);
+                p += F("</div></div>");
             }
             kdWallAt(p, "cv ctr", f.inX, y, f.inW);
             const char* cls = i == 0 ? "iv iv-1" : "iv";
@@ -3039,6 +3423,7 @@ static void handleKindle(AsyncWebServerRequest* req) {
     // is rendered start to finish on the async web server's own task, so
     // nothing else is looking at it in between.
     kdLangBegin(config.kindle.lang);
+    kindleSlotsReady();
 
     // ONLY WHAT THIS PAGE STILL READS. The outdoor humidity and pressure and
     // the indoor humidity were fetched here when the layout hardwired them;
@@ -3069,6 +3454,7 @@ static void handleKindle(AsyncWebServerRequest* req) {
     kdChartSeries(pick, now, tOut, tIn, haveOut, haveIn);
     const bool chartFine = kdChartWantsFine(tOut, tIn, haveOut, haveIn);
     if (chartFine) kdChartUseFine(now, pick, tOut, tIn, haveOut, haveIn);
+    kdChartAlerts(pick, now);
 
     // The reader's own width, before the first size is taken — kdPx() reads
     // it from here until this function returns. See kdPageFor().
@@ -3088,13 +3474,13 @@ static void handleKindle(AsyncWebServerRequest* req) {
     rd.chart = pick;
 
     String p;
-    if (!p.reserve(7000)) { kdSendBusyPage(req); return; }
+    if (!p.reserve(8200)) { kdSendBusyPage(req); return; }
     char buf[16];
 
     p += F("<!DOCTYPE html><html><head><meta charset=\"UTF-8\">"
            "<meta name=\"viewport\" content=\"width=");
     p += pg.screenW ? pg.screenW : pg.w;
-    p += F("\"><meta http-equiv=\"refresh\" content=\"");
+    p += F("\">");
     // Newest of the two sensors: the page is current if either one is, and
     // waiting on the slower of the pair would show a stale outdoor reading.
     // The clock only makes its once-a-minute demand when it is actually drawn
@@ -3113,9 +3499,15 @@ static void handleKindle(AsyncWebServerRequest* req) {
     uint32_t newest = 0;
     for (int i = 0; i < KZ_COUNT; i++)
         if (rd.res[i].ok && rd.res[i].ts > newest) newest = rd.res[i].ts;
-    p += kdRefreshDelaySec(newest, now,
-                           now > KINDLE_MIN_REAL_TS, cad);
-    p += F("\"><title>");
+    {
+        char hm[12] = "";
+        struct tm tmv;
+        const time_t t = (time_t)now;
+        if (now > KINDLE_MIN_REAL_TS && localtime_r(&t, &tmv))
+            kdFmtTime(hm, sizeof(hm), tmv, skin.timeFormat);
+        kdReloadAfter(p, kdRefreshDelaySec(newest, now, now > KINDLE_MIN_REAL_TS, cad), hm);
+    }
+    p += F("<title>");
     p += kdT("Weather", "Времето");
     p += F("</title>");
     kdAutoScript(p, req, skin);
@@ -3358,6 +3750,12 @@ static void handleKindle(AsyncWebServerRequest* req) {
     KD_S("px;padding-bottom:")                KD_N(5)
     KD_S("px}")
 
+    // The alert on what the chart draws, at the right of its heading.
+    KD_S(".al{float:right;background:#000;color:#fff;font-weight:700;letter-spacing:0;padding:0 ") KD_N(8)
+    KD_S("px}.alr{stroke:#000;stroke-width:") KD_N(2)
+    KD_S(";stroke-dasharray:")                KD_N(12)
+    KD_S(" ")                                 KD_N(6)
+    KD_S("}")
     KD_S(".chart{display:block;margin:")      KD_N(2)
     KD_S("px auto 0}")
     KD_S(".grid{stroke:#c4c4c4;stroke-width:") KD_N(1)
@@ -3672,6 +4070,22 @@ void kindleTrackTrends(bool load) {
     for (int i = 0; i < w.n; i++) trendRing.track(w.id[i], w.m[i]);
 }
 
+/// Whether kdSlots() is the reader's own layout, trying again when the boot
+/// could not read it — see kdSlotsPending(). Every two seconds at most, inside
+/// the 2.5 s the editor waits between its own tries, and
+/// with a short wait for the card: this runs on the web server's task.
+bool kindleSlotsReady() {
+    if (!kdSlotsPending()) return true;
+    static uint32_t tried = 0;
+    const uint32_t ms = millis();
+    if ((tried && ms - tried < 2000u) || !configFs()) return false;
+    tried = ms ? ms : 1;
+    kdSlotsBegin(*configFs(), outdoorSensorId(), indoorSensorId(), 200);
+    if (kdSlotsPending()) return false;
+    kindleTrackTrends();
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // GET /kindle/probe — what this reader's browser says its screen is
 // ---------------------------------------------------------------------------
@@ -3915,6 +4329,9 @@ void registerKindleDashboard(AsyncWebServer& server) {
     // would put the defaults over the places the boot read.
     if (!s_slotsLoaded && configFs()) kdSlotsBegin(*configFs(), outdoorSensorId(), indoorSensorId());
 
+    // What the page asks before it reloads (KD_RELOAD_JS). A route of its own:
+    // the not-found handler looks through the file system first.
+    server.on("/kindle/up", HTTP_HEAD, [](AsyncWebServerRequest* req) { req->send(204); });
     server.on("/kindle/probe", HTTP_GET, handleKindleProbe);
     server.on("/kindle/clear", HTTP_GET, handleKindleClear);
 #ifdef MODULE_FORECAST_ENABLED

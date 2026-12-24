@@ -54,11 +54,16 @@
 
 namespace enfwtrial {
 
-/// More starts than this without an ACK: roll back. Three unanswered wakes on
-/// a battery — the fourth start decides, before it spends a fourth wake.
-static const uint8_t MAX_BOOTS  = 3;
+/// More starts than this without an ACK: roll back. On a battery every wake is
+/// a start, so this is ten unanswered wakes; it was three, and a collector
+/// that took three minutes to restart (it is often updated the same evening)
+/// undid a good update.
+static const uint8_t MAX_BOOTS  = 10;
+/// What a start after a crash counts for: the image's own fault, not the
+/// air's. The third crash in a row goes back.
+static const uint8_t CRASH_WEIGHT = 4;
 /// Unanswered wakes in a row (mains mode's counter) before rolling back.
-static const uint8_t MAX_MISSES = 3;
+static const uint8_t MAX_MISSES = 10;
 
 struct Trial {
     uint32_t prev;    ///< the partition the node came from, 0 = no trial
@@ -86,13 +91,15 @@ enum class Boot : uint8_t {
 };
 
 /// At boot, before anything that could crash. `runningAddr` is the running
-/// partition's address. Updates `t.boots`.
-static inline Boot onBoot(Trial& t, uint32_t runningAddr) {
+/// partition's address; `crashed`: this start follows a panic or a watchdog.
+/// Updates `t.boots`.
+static inline Boot onBoot(Trial& t, uint32_t runningAddr, bool crashed = false) {
     if (!armed(t)) return Boot::None;
     // Running from `prev` means the bootloader did not (or could not) start
     // the image on trial. Nothing to count and nothing to switch: record it.
     if (runningAddr == t.prev) return Boot::WentBack;
-    if (t.boots < 0xFF) t.boots++;
+    const uint8_t add = crashed ? CRASH_WEIGHT : 1;
+    t.boots = t.boots < 0xFF - add ? (uint8_t)(t.boots + add) : 0xFF;
     return t.boots > MAX_BOOTS ? Boot::RollBack : Boot::Counted;
 }
 
@@ -124,7 +131,7 @@ static inline Wake onWake(const Trial& t, bool acked, uint8_t& misses) {
 /// First thing in setup(): count this start of an image on trial, notice the
 /// bootloader went back, or roll back (does not return then: restarts).
 /// Loads the rolled-back (img, attempt) for fwOnPending().
-void fwTrialBoot();
+void fwTrialBoot(bool crashed);
 
 /// After every report: confirm on an ACK, count a miss, or roll back.
 void fwTrialAfterWake(bool acked);

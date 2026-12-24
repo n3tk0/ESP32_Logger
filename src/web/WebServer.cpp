@@ -37,6 +37,8 @@
 #include "ApiHandlers.h"
 #include "SettingsJson.h"               // /export_settings, /import_settings
 #include "FormArgs.h"                   // formArg / formCopy / formParam
+#include "PlatformConfigCheck.h"         // what /save_platform refuses
+#include "../managers/OtaManager.h"
 #include "FirstRunHandler.h"            // R11 first-run wizard backend
 #include "RateLimiter.h"               // Pass 7 rate-limit on mutating routes
 #include "CsrfToken.h"                 // Pass 7 CSRF on mutating routes
@@ -1356,7 +1358,8 @@ static void h_post_api_format_filesystem(AsyncWebServerRequest* r) {
     // R12 Gemini HIGH: acquire fsMutex around the long destructive op.
     // Without it, a concurrent StorageTask write or web-handler read
     // can race the format and corrupt the partition mid-erase.
-    // 30 s timeout — format takes ~5-15 s on 4 MB LittleFS.
+    // The format itself is quick: it writes a new, empty superblock and does
+    // not erase the partition. The wait is for whoever holds the lock.
     bool ok = false;
     {
         MutexGuard g(fsMutex, pdMS_TO_TICKS(30000));
@@ -2097,7 +2100,7 @@ void setupWebServer() {
 
     // PR #105 follow-up: /save_flowmeter endpoint retired together with the
     // standalone settings_flowmeter page. pulsesPerLiter / calibrationMultiplier
-    // now live on the YF-S201 sensor card (POST /api/config/platform);
+    // now live on the YF-S201 sensor card (POST /save_platform);
     // testMode + blinkDuration moved to /save_hardware; resetBootCount moved
     // to /save_device (System Info card).
 
@@ -2377,6 +2380,11 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                 r->send(500, "application/json", "{\"ok\":false,\"error\":\"out_of_memory\"}");
                 return;
             }
+            if (r->_tempObject == reinterpret_cast<void*>(2)) {   // over kImportMax
+                r->_tempObject = nullptr;
+                r->send(413, "text/plain", "File too large (8 KB at most)");
+                return;
+            }
             String* buf = static_cast<String*>(r->_tempObject);
             if (!buf || buf->isEmpty()) { r->send(400, "text/plain", "No data"); return; }
             JsonDocument doc;
@@ -2421,11 +2429,19 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                 // orphaning the buffer. delete on nullptr is well-defined, so
                 // this stays a no-op after the success path's own delete.
                 req->onDisconnect([req]() {
-                    // Never delete the OOM sentinel (it is not a real pointer).
-                    if (req->_tempObject != reinterpret_cast<void*>(1))
+                    // Never delete a sentinel (1 = OOM, 2 = too large): it is
+                    // not a real pointer.
+                    if (req->_tempObject != reinterpret_cast<void*>(1) &&
+                        req->_tempObject != reinterpret_cast<void*>(2))
                         delete static_cast<String*>(req->_tempObject);
                     req->_tempObject = nullptr;
                 });
+                // Too large by the request's own length (1 KB is more than the
+                // multipart headers take): refused before any memory is.
+                if (req->contentLength() > kImportMax + 1024) {
+                    req->_tempObject = reinterpret_cast<void*>(2);
+                    return;
+                }
                 String* buf = new (std::nothrow) String();
                 if (!buf) {
                     // Flag OOM with a sentinel instead of sending here: the
@@ -2440,10 +2456,18 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                 if (hint > kImportMax) hint = kImportMax;
                 buf->reserve(hint);
             }
-            if (req->_tempObject == reinterpret_cast<void*>(1)) return;  // OOM already flagged
+            if (req->_tempObject == reinterpret_cast<void*>(1) ||
+                req->_tempObject == reinterpret_cast<void*>(2)) return;  // already flagged
             String* buf = static_cast<String*>(req->_tempObject);
             if (!buf) return;
-            if (buf->length() + len > kImportMax) return; // Hard cap
+            if (buf->length() + len > kImportMax) {
+                // Over the cap: refused whole. The rest used to be dropped in
+                // silence, and the answer was a JSON error about a file that
+                // was fine.
+                delete buf;
+                req->_tempObject = reinterpret_cast<void*>(2);
+                return;
+            }
             buf->concat((const char*)data, len);
         }
     );
@@ -2675,6 +2699,10 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                         return;
                     }
                     ctx->otaOpen = true;
+                    // This upload overwrites the slot a pending image would
+                    // go back to, and it came through this image's own web
+                    // page: confirm it now (see OtaManager::confirm()).
+                    if (OtaManager::isPendingVerify()) OtaManager::confirm();
                     // Initialise the hasher exactly once per upload, regardless
                     // of whether verification was requested — the cost is tiny
                     // and lets us log the actual digest for debugging.
@@ -2866,106 +2894,144 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
     server.on("/api/platform_config", HTTP_GET, h_get_api_platform_config);
 
     // POST /save_platform — receives JSON body, writes to /platform_config.json
-    // Crash-safe: streams into /platform_config.tmp, then renames on success.
-    // If the client aborts or the device resets mid-write, the real file stays
-    // intact and the tmp is removed on next save attempt.
-    // Uses static file handle (only one request at a time on embedded device).
+    //
+    // Streamed into /platform_config.tmp, checked there, then renamed over the
+    // real file, so an aborted, short or unparseable upload leaves the last
+    // good configuration in place, and the answer says what happened. It used
+    // to say {"ok":true} whatever happened: a full flash, or a page that
+    // posted an empty document, cost the whole configuration that way, and
+    // without a readable "mode" the device started in legacy mode and went to
+    // sleep.
+    //
+    // fsMutex is taken for each piece, not held for the whole upload: the
+    // pieces arrive on the web server's task, and any other request that
+    // needs the lock runs on that same task and would wait for itself.
     {
-        static File s_pcfgFile;
-        static bool s_pcfgMutexHeld = false;
-        static bool s_pcfgComplete  = false;
-        static bool s_pcfgAuthFail  = false;   // CSRF failed in onBody (index==0)
         static constexpr const char* PCFG_PATH = "/platform_config.json";
         static constexpr const char* PCFG_TMP  = "/platform_config.tmp";
+        static bool s_pcfgBusy = false;     // one upload owns the tmp file at a time
 
-        auto pcfgCleanup = []() {
-            if (s_pcfgFile) s_pcfgFile.close();
-            // If the upload didn't finish cleanly, discard the partial tmp so
-            // the real platform_config.json remains the last good copy.
-            if (!s_pcfgComplete && configFs() && configFs()->exists(PCFG_TMP)) {
-                configFs()->remove(PCFG_TMP);
+        struct PcfgCtx {
+            File        f;
+            size_t      got   = 0;
+            size_t      total = 0;
+            int         code  = 0;          // 0 while all is well, else the HTTP status
+            const char* err   = nullptr;
+            bool        owner = false;      // holds s_pcfgBusy and the tmp file
+            bool        saved = false;
+
+            void fail(int c, const char* e) { if (!code) { code = c; err = e; } }
+
+            // Reached from the request handler, or from onDisconnect when the
+            // client went away before it.
+            ~PcfgCtx() {
+                if (!owner) return;
+                MutexGuard g(fsMutex, pdMS_TO_TICKS(1000));
+                if (f) f.close();
+                // Without the lock the tmp stays: the next save overwrites it.
+                if (!saved && configFs() && (!fsMutex || g.isLocked()) &&
+                    configFs()->exists(PCFG_TMP))
+                    configFs()->remove(PCFG_TMP);
+                s_pcfgBusy = false;
             }
-            if (s_pcfgMutexHeld && fsMutex) {
-                xSemaphoreGive(fsMutex);
-                s_pcfgMutexHeld = false;
+
+            // The whole body is in the tmp file: check it, then put it in place.
+            void commit() {
+                MutexGuard g(fsMutex, pdMS_TO_TICKS(2000));
+                if (fsMutex && !g.isLocked()) return fail(503, "busy");
+                f.close();
+                f = File();
+                if (got != total) return fail(400, "incomplete body");
+
+                File in = configFs()->open(PCFG_TMP, FILE_READ);
+                if (!in || in.size() != total) return fail(507, "storage full, not saved");
+                JsonDocument filter;
+                platformConfigFilter(filter);
+                JsonDocument doc;
+                const DeserializationError e = deserializeJsonFile(doc, in, filter);
+                in.close();
+                if (e == DeserializationError::NoMemory)
+                    return fail(503, "not enough memory, try again");
+                if (e) return fail(400, "not valid JSON, not saved");
+                const char* why = platformConfigProblem(doc.as<JsonVariantConst>());
+                if (why) return fail(400, why);
+
+                // LittleFS renames over the old file in one step. FAT refuses
+                // that, so only there the old file goes first.
+                bool ok = configFs()->rename(PCFG_TMP, PCFG_PATH);
+                if (!ok && configFs() != static_cast<fs::FS*>(&LittleFS)) {
+                    configFs()->remove(PCFG_PATH);
+                    ok = configFs()->rename(PCFG_TMP, PCFG_PATH);
+                }
+                if (!ok) return fail(500, "could not replace the file");
+                saved = true;
             }
         };
 
         server.on("/save_platform", HTTP_POST,
-            [pcfgCleanup](AsyncWebServerRequest *r) {
-                // CSRF is enforced in the onBody callback below (index==0),
-                // BEFORE the file is written — the onBody runs incrementally
-                // as chunks arrive, whereas THIS handler runs only after the
-                // whole body is received, i.e. after the config would already
-                // be overwritten.  Here we just emit the single response for
-                // the outcome onBody recorded.
-                if (s_pcfgAuthFail) {
-                    s_pcfgAuthFail = false;
-                    pcfgCleanup();
-                    r->send(403, "application/json", "{\"ok\":false,\"error\":\"csrf\"}");
+            [](AsyncWebServerRequest *r) {
+                // The body callback wrote the tmp file. This puts it in place
+                // and sends the one answer. No context: a request without a
+                // body. Over the rate limit: ~PcfgCtx() drops the tmp file.
+                PcfgCtx* ctx = static_cast<PcfgCtx*>(r->_tempObject);
+                if (!ctx) {
+                    r->send(400, "application/json", "{\"ok\":false,\"error\":\"no data\"}");
                     return;
                 }
-                if (rateLimit429(r)) { pcfgCleanup(); return; }
-                if (!configFs()) {
-                    pcfgCleanup();
-                    r->send(503, "application/json", "{\"ok\":false,\"error\":\"no fs\"}");
+                r->_tempObject = nullptr;
+                if (!ctx->code) {
+                    if (rateLimit429(r)) { delete ctx; return; }
+                    ctx->commit();
+                }
+                const bool        saved = ctx->saved;
+                const int         code  = ctx->code ? ctx->code : 500;
+                const char* const err   = ctx->err ? ctx->err : "not saved";
+                delete ctx;
+                if (saved) {
+                    r->send(200, "application/json", "{\"ok\":true}");
                     return;
                 }
-                r->send(200, "application/json", "{\"ok\":true}");
+                Log.printf("[platform] save refused: %s\n", err);
+                char body[96];
+                snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"%s\"}", err);
+                r->send(code, "application/json", body);
             },
             nullptr,
-            [pcfgCleanup](AsyncWebServerRequest *r, uint8_t *data, size_t len,
+            [](AsyncWebServerRequest *r, uint8_t *data, size_t len,
                size_t index, size_t total) {
-                if (!configFs()) return;
                 if (index == 0) {
-                    s_pcfgComplete = false;
-                    s_pcfgAuthFail = false;
-                    // CSRF FIRST — before opening the tmp file / taking the FS
-                    // mutex — so a cross-site POST can't mutate config at all.
-                    // Non-sending check: the request handler emits the 403 so
-                    // there's exactly one response. Swallow the rest of the
-                    // body without touching the filesystem.
-                    if (!CsrfToken::valid(r)) { s_pcfgAuthFail = true; return; }
-                    if (fsMutex && xSemaphoreTake(fsMutex, pdMS_TO_TICKS(5000)) == pdTRUE) {
-                        s_pcfgMutexHeld = true;
-                    }
-                    // Clean up any leftover tmp from a previous aborted save.
-                    if (configFs()->exists(PCFG_TMP)) configFs()->remove(PCFG_TMP);
-                    s_pcfgFile = configFs()->open(PCFG_TMP, FILE_WRITE);
-                    if (!s_pcfgFile && s_pcfgMutexHeld && fsMutex) {
-                        xSemaphoreGive(fsMutex);
-                        s_pcfgMutexHeld = false;
-                    }
-                    // Release FS mutex + discard partial tmp if the client aborts.
-                    r->onDisconnect(pcfgCleanup);
+                    PcfgCtx* ctx = new (std::nothrow) PcfgCtx();
+                    if (!ctx) return;       // answered as "no data"
+                    ctx->total = total;
+                    r->_tempObject = ctx;
+                    r->onDisconnect([r]() {
+                        delete static_cast<PcfgCtx*>(r->_tempObject);
+                        r->_tempObject = nullptr;
+                    });
+                    // CSRF FIRST — before the tmp file — so a cross-site POST
+                    // changes nothing at all. The non-sending checks: the
+                    // request handler above owns the single response.
+                    if (!CsrfToken::valid(r))      { ctx->fail(403, "csrf"); return; }
+                    if (!configFs())               { ctx->fail(503, "no fs"); return; }
+                    if (total > JSON_FILE_MAX)     { ctx->fail(413, "too large"); return; }
+                    if (s_pcfgBusy)                { ctx->fail(409, "another save is running"); return; }
+                    MutexGuard g(fsMutex, pdMS_TO_TICKS(2000));
+                    if (fsMutex && !g.isLocked())  { ctx->fail(503, "busy"); return; }
+                    ctx->owner = s_pcfgBusy = true;
+                    ctx->f = configFs()->open(PCFG_TMP, FILE_WRITE);
+                    if (!ctx->f) { ctx->fail(500, "cannot open the file"); return; }
                 }
-                // CSRF failed at index 0 — ignore every remaining chunk so a
-                // multi-chunk unauthorized body never reaches the write/rename
-                // below (no file was opened; the rename must not run either).
-                if (s_pcfgAuthFail) return;
-                if (s_pcfgFile) {
-                    s_pcfgFile.write(data, len);
-                }
-                if (index + len >= total) {
-                    // Close the tmp file, then atomically replace the real one.
-                    if (s_pcfgFile) { s_pcfgFile.close(); s_pcfgFile = File(); }
-                    // LittleFS rename overwrites; SD/FAT does not — fall back to
-                    // remove+rename if the first attempt fails. If we crash between
-                    // remove and rename the tmp is still on disk, but no recovery
-                    // path picks it up, so the small window is acceptable.
-                    bool ok = configFs()->rename(PCFG_TMP, PCFG_PATH);
-                    if (!ok) {
-                        if (configFs()->exists(PCFG_PATH)) configFs()->remove(PCFG_PATH);
-                        ok = configFs()->rename(PCFG_TMP, PCFG_PATH);
+                PcfgCtx* ctx = static_cast<PcfgCtx*>(r->_tempObject);
+                if (!ctx || ctx->code) return;
+                {
+                    MutexGuard g(fsMutex, pdMS_TO_TICKS(2000));
+                    if (fsMutex && !g.isLocked()) { ctx->fail(503, "busy"); return; }
+                    if (ctx->f.write(data, len) != len) {
+                        ctx->fail(507, "storage full, not saved");
+                        return;
                     }
-                    if (!ok) {
-                        // Rename still failed — clean up the tmp so we don't leak it.
-                        if (configFs()->exists(PCFG_TMP)) configFs()->remove(PCFG_TMP);
-                    } else {
-                        s_pcfgComplete = true;  // success → cleanup() won't delete anything
-                    }
-                    pcfgCleanup();
                 }
+                ctx->got += len;
             }
         );
     }

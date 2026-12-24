@@ -23,6 +23,86 @@ static inline void copyClamped(char* dst, size_t dstLen, const char* src) {
     dst[dstLen - 1] = '\0';
 }
 
+bool RemoteIngest::_heardLocked(const char* nodeId) const {
+    if (_allHeard) return true;
+    for (int i = 0; i < MAX_LISTENERS; i++)
+        if (_listen[i][0] && strncmp(_listen[i], nodeId, MAX_NODE_ID - 1) == 0) return true;
+    return false;
+}
+
+void RemoteIngest::listen(const char* nodeId) {
+    if (nodeId == nullptr || *nodeId == '\0') return;
+    taskENTER_CRITICAL(&_mux);
+    int i = 0;
+    while (i < MAX_LISTENERS && _listen[i][0]) i++;
+    if (i < MAX_LISTENERS) copyClamped(_listen[i], MAX_NODE_ID, nodeId);
+    else                   _allHeard = true;
+    taskEXIT_CRITICAL(&_mux);
+}
+
+void RemoteIngest::unlisten(const char* nodeId) {
+    if (nodeId == nullptr || *nodeId == '\0') return;
+    taskENTER_CRITICAL(&_mux);
+    for (int i = 0; i < MAX_LISTENERS; i++)
+        if (_listen[i][0] && strncmp(_listen[i], nodeId, MAX_NODE_ID - 1) == 0) {
+            _listen[i][0] = '\0';          // one row: two plugins may share a node
+            break;
+        }
+    taskEXIT_CRITICAL(&_mux);
+}
+
+bool RemoteIngest::isHeard(const char* nodeId) const {
+    if (nodeId == nullptr) return false;
+    taskENTER_CRITICAL(&_mux);
+    const bool h = _heardLocked(nodeId);
+    taskEXIT_CRITICAL(&_mux);
+    return h;
+}
+
+int RemoteIngest::historyRoomFor(const char* nodeId) const {
+    if (nodeId == nullptr) return 0;
+    taskENTER_CRITICAL(&_mux);
+    int room = 0;
+    if (_heardLocked(nodeId)) {
+        // Which mailbox slots belong to a node somebody drains, worked out
+        // once per slot rather than once per queued reading.
+        bool heard[MAX_ENTRIES], own[MAX_ENTRIES];
+        for (int i = 0; i < MAX_ENTRIES; i++) {
+            own[i]   = _e[i].used && strncmp(_e[i].nodeId, nodeId, MAX_NODE_ID - 1) == 0;
+            heard[i] = own[i] || (_e[i].used && _heardLocked(_e[i].nodeId));
+        }
+        int held = 0, mine = 0;
+        for (int k = 0; k < _hCount; k++) {
+            const uint8_t e = _h[(_hHead + k) % MAX_HISTORY].entry;
+            if (heard[e]) held++;
+            if (own[e])   mine++;
+        }
+        room = MAX_HISTORY - held;
+        if (room > NODE_SHARE - mine) room = NODE_SHARE - mine;
+    }
+    taskEXIT_CRITICAL(&_mux);
+    return room > 0 ? room : 0;
+}
+
+void RemoteIngest::renameNode(const char* from, const char* to) {
+    if (!from || !to || !*from || !*to || eq(from, to)) return;
+    taskENTER_CRITICAL(&_mux);
+    for (int i = 0; i < MAX_ENTRIES; i++) {
+        if (!_e[i].used || !eq(_e[i].nodeId, from)) continue;
+        int j = 0;
+        while (j < MAX_ENTRIES && !(_e[j].used && eq(_e[j].nodeId, to) &&
+                                    eq(_e[j].metric, _e[i].metric))) j++;
+        if (j == MAX_ENTRIES) { copyClamped(_e[i].nodeId, MAX_NODE_ID, to); continue; }
+        // The new name already has this metric: its value is the newer one.
+        for (int k = 0; k < _hCount; k++) {
+            Hist& h = _h[(_hHead + k) % MAX_HISTORY];
+            if (h.entry == i) h.entry = (uint8_t)j;
+        }
+        _e[i] = Entry();
+    }
+    taskEXIT_CRITICAL(&_mux);
+}
+
 int RemoteIngest::_slot(const char* nodeId, const char* metric) {
     int free = -1;
     for (int i = 0; i < MAX_ENTRIES; i++) {
@@ -34,6 +114,19 @@ int RemoteIngest::_slot(const char* nodeId, const char* metric) {
         // never matched its own slot and claimed a new one on every call.
         if (strncmp(_e[i].nodeId, nodeId, MAX_NODE_ID - 1) == 0 &&
             strncmp(_e[i].metric, metric, MAX_METRIC - 1) == 0) return i;
+    }
+    if (free < 0) {
+        // Full: names that came and went (a renamed node, a removed sensor)
+        // kept their slots until the next restart. Take one whose node nobody
+        // drains, that has been silent for an hour and has no queued history.
+        const uint32_t now = millis();
+        for (int i = 0; i < MAX_ENTRIES && free < 0; i++) {
+            if (now - _e[i].seenMs < RECYCLE_MS || _heardLocked(_e[i].nodeId)) continue;
+            bool queued = false;
+            for (int k = 0; k < _hCount && !queued; k++)
+                queued = _h[(_hHead + k) % MAX_HISTORY].entry == i;
+            if (!queued) free = i;
+        }
     }
     if (free >= 0) {
         _e[free] = Entry();
@@ -95,6 +188,18 @@ RemoteIngest::HistPut RemoteIngest::putHistoricalEx(const char* nodeId, const ch
         // the end of it, which is the same rule the node applies to its own
         // buffer, and for the same reason: the recent readings are the ones
         // that say what is happening now.
+        //
+        // The oldest of a node nobody drains, when there is one: that entry
+        // would never leave the queue, and dropping another node's instead
+        // loses a reading that would have.
+        int victim = 0;
+        for (int k = 0; k < _hCount; k++) {
+            if (_heardLocked(_e[_h[(_hHead + k) % MAX_HISTORY].entry].nodeId)) continue;
+            victim = k;
+            break;
+        }
+        for (int k = victim; k > 0; k--)
+            _h[(_hHead + k) % MAX_HISTORY] = _h[(_hHead + k - 1) % MAX_HISTORY];
         _hHead = (_hHead + 1) % MAX_HISTORY;
         _hCount--;
         dropped = true;

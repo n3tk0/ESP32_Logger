@@ -62,15 +62,19 @@ public:
     float getTempC(int index) {
         if (index < 0 || index >= _count) return DISCONNECTED;
 
-        _reset();
-        _write(0x55);  // Match ROM
-        for (int i = 0; i < 8; i++) _write(_romCodes[index][i]);
-        _write(0xBE);  // Read Scratchpad
-
+        // Twice: one bit stretched by an interrupt between two critical
+        // sections fails the CRC, and the conversion is still in there.
         uint8_t data[9];
-        for (int i = 0; i < 9; i++) data[i] = _readByte();
-
-        if (_crc8(data, 8) != data[8]) return DISCONNECTED;
+        bool ok = false;
+        for (int attempt = 0; attempt < 2 && !ok; attempt++) {
+            _reset();
+            _write(0x55);  // Match ROM
+            for (int i = 0; i < 8; i++) _write(_romCodes[index][i]);
+            _write(0xBE);  // Read Scratchpad
+            for (int i = 0; i < 9; i++) data[i] = _readByte();
+            ok = scratchpadOk(data);
+        }
+        if (!ok) return DISCONNECTED;
 
         int16_t raw = (int16_t)(data[1] << 8 | data[0]);
 
@@ -90,6 +94,24 @@ public:
         }
 
         return (float)raw / 16.0f;
+    }
+
+    /// Is this a scratchpad holding a measurement?
+    ///
+    /// The CRC alone does not say so. A bus shorted to ground reads as nine
+    /// zero bytes, and the CRC of zeros IS zero: 0.0 °C, for as long as the
+    /// short lasts. And a probe that lost power for a moment (or never got
+    /// the Convert command) answers with its power-on value, 85 °C, under a
+    /// perfect CRC. Byte 6 tells that one from a real 85.0: 0x0C after
+    /// power-on, 0x10 after a conversion that ended on a whole degree.
+    static bool scratchpadOk(const uint8_t d[9]) {
+        if (_crc8(d, 8) != d[8]) return false;
+        bool zeros = true;
+        for (int i = 0; i < 9; i++) if (d[i]) { zeros = false; break; }
+        if (zeros) return false;
+        const bool powerOn = (d[1] == 0x05 && d[0] == 0x50) ||   // DS18B20: 85 °C in 1/16
+                             (d[1] == 0x00 && d[0] == 0xAA);     // DS18S20: 85 °C in 1/2
+        return !(powerOn && d[6] == 0x0C);
     }
 
 private:

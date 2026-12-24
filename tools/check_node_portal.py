@@ -191,8 +191,9 @@ def main() -> int:
             fail(f"{h}() does not start with the auth gate (if (!authOk()) return;). "
                  f"On the LAN the page is served for the node's whole uptime, to "
                  f"anything on the network")
-    gate = function_body(src, "authOk")
-    if "s_background" not in gate or "authenticate(" not in gate:
+    gate = function_body(src, "authPasses")
+    if ("s_background" not in gate or "authenticate(" not in gate
+            or "authPasses()" not in function_body(src, "authOk")):
         fail("authOk() no longer checks basic auth on the background server")
     start_bg = function_body(src, "portalStartBackground")
     if not re.search(r"basic_user\[0\]\s*==\s*'\\0'.*basic_pass\[0\]\s*==\s*'\\0'", start_bg, re.S):
@@ -264,9 +265,18 @@ def main() -> int:
     if "s_dns.start(" not in loop or "processNextRequest" not in loop:
         fail("portalRun() no longer answers DNS for every name — phones stop showing "
              "the 'sign in to network' prompt")
-    if "softAPgetStationNum" not in loop:
-        fail("portalRun() no longer pauses its timeout while a phone is connected — "
-             "the window closes under whoever is mid-configuration")
+    # Held open by the page being used, and never by association: a phone that
+    # joined once joins again from a pocket, and held the node off its own
+    # network for as long as it lay there.
+    if "s_lastUseMs" not in loop:
+        fail("portalRun() no longer holds its window open for a page in use — "
+             "it closes under whoever is mid-configuration")
+    if "softAPgetStationNum" in loop or "PORTAL_MAX_MS" not in loop:
+        fail("portalRun()'s window has no end again: an associated phone or a tab "
+             "left open would keep the node away from its network")
+    if not re.search(r"if\s*\(tick\)\s*tick\(\)", loop):
+        fail("portalRun() no longer calls tick() — the node stops measuring while "
+             "its portal is open")
     # The scan widens the ESP8266 from AP to AP_STA, and the ESP8266 has ONE
     # radio: a station that associates drags the softAP onto its channel and
     # disconnects whoever is standing in the portal. narrowAfterScan() undoes
@@ -288,7 +298,7 @@ def main() -> int:
         if narrowers and "narrowAfterScan" in watchdog:
             ok(f"the portal loop calls {', '.join(sorted(set(narrowers)))} — "
                   f"the radio is put back without the browser's help")
-    ok(f"the AP loop answers DNS and holds its window open while a phone is connected")
+    ok(f"the AP loop answers DNS and holds its window open for a page in use")
 
     # ── 8. the firmware upload (NODE_OTA.md §5) ─────────────────────────────
     # The page posts it with its own XHR (a multipart body with progress), not

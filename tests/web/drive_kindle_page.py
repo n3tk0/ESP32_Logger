@@ -79,6 +79,16 @@ with sync_playwright() as p:
         got = pg.input_value("#" + el)
         check(got == want, f"#{el} reflects the device ({got!r})")
 
+    # The preview prints what the device last measured, and its own example
+    # where nothing has reported.
+    txt = pg.inner_text("#kd-panel")
+    check("-7" in txt, "the preview shows the newest reading")
+    check("33" in txt, "  in the grid too")
+    check("1008" in txt or "756" in txt or "29.7" in txt, "  and an example where there is none")
+    # In the language the page is set to (2, Bulgarian), whatever this form's is.
+    check("ПРОГНОЗА" in txt and "км/ч" in txt and "FORECAST" not in txt,
+          "the preview's own words are in the page's language")
+
     # ── The regions ─────────────────────────────────────────────────────────
     # One row per region of the panel, in the order the panel draws them, with
     # both bitmasks on the row itself. This replaced two anonymous checkbox
@@ -1057,6 +1067,56 @@ with sync_playwright() as p:
     # (Delete asks first; the dialog handler set above accepts it.)
     check(mk.get("pkg") is None, "Delete removes the package, after asking")
     check("No package stored" in pg.inner_text("#kd-pkg"), "  and the card says so")
+
+    # Places the device has not read yet (503) are asked for again, not drawn
+    # as eleven empty ones.
+    pg.evaluate("fetch('/__mock/slots_busy')")
+    pg.wait_for_timeout(200)
+    pg.evaluate("kindleRefresh()")
+    pg.wait_for_timeout(3500)
+    check(pg.locator("#kd-zones-unread").count() == 0 and pg.evaluate("kdSlotsOk") is True,
+          "a 503 on the places is asked again")
+
+    # The live values arriving late do not take a half-typed caption with them.
+    pg.evaluate("kdActivateTab('zones')")
+    pg.evaluate("if (kdOpen !== 'hero') kindleZoneOpen('hero')")
+    pg.wait_for_timeout(200)
+    pg.evaluate("document.querySelector('#kd-zones .kd-fields input.input').focus()")
+    pg.keyboard.type("Zz")
+    pg.evaluate("kdLiveLoad()")
+    pg.wait_for_timeout(500)
+    typed = pg.evaluate("document.activeElement.closest('#kd-zones') ? document.activeElement.value : null")
+    check(typed is not None and "Zz" in typed, "late live values leave a caption being typed alone (%r)" % typed)
+    pg.evaluate("document.activeElement.value = document.activeElement.defaultValue; document.activeElement.blur()")
+
+    # The whole form in the interface's language, what the script composes too.
+    pg.evaluate("I18n.setLang('bg')")
+    pg.wait_for_timeout(400)
+    pg.evaluate("if (kdOpen !== 'hero') kindleZoneOpen('hero')")
+    pg.fill("#kd-refresh", "77") if pg.is_visible("#kd-refresh") else pg.evaluate(
+        "document.getElementById('kd-refresh').value='77'; kindleTouched()")
+    body = pg.evaluate("document.getElementById('kd-form').textContent")
+    left = [w for w in ("Sensor", "Reading", "Caption", "Decimals", "Empty it", "Unsaved",
+                        "Reloads at most", "The collector decides", "Dark grey", "Automatic",
+                        "kindle.") if w in body]
+    check(not left, "nothing in the form stays in English (%s)" % left)
+    pg.evaluate("document.activeElement && document.activeElement.blur()")
+    pg.wait_for_timeout(300)
+    check("Незапазено:" in pg.inner_text("#kd-dirty"), "  the unsaved bar included (%r)" % pg.inner_text("#kd-dirty"))
+
+    # On a phone the panel stays above the form it is changing.
+    pg.set_viewport_size({"width": 390, "height": 800})
+    pg.wait_for_timeout(300)
+    pg.evaluate("kdActivateTab('zones'); kdOpen=''; kindleZoneOpen('grid')")
+    pg.wait_for_timeout(900)
+    r = pg.evaluate("""(() => { const p = document.getElementById('kd-panel').getBoundingClientRect(),
+        z = document.getElementById('kd-zrow-grid').getBoundingClientRect();
+        return [p.top, p.bottom, z.top, innerHeight, document.documentElement.scrollWidth]; })()""")
+    check(0 <= r[0] and r[1] < r[3] * 0.5, "the panel is on screen on a phone (%s)" % r)
+    check(r[2] >= r[1] - 2, "  with the opened region under it")
+    check(r[4] <= 391, "  and nothing scrolls sideways")
+    if os.environ.get("SCREENSHOT_PHONE"):
+        pg.screenshot(path=os.environ["SCREENSHOT_PHONE"])
 
     shot = os.environ.get("SCREENSHOT")
     if shot:

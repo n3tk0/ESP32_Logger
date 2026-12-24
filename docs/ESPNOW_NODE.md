@@ -384,6 +384,24 @@ not, and it is worse than the dash because a reader believes it. This is why the
 warning fires on the percentage **or** the day count, either alone: a node whose
 history was lost still has to warn before it dies.
 
+### When it stops trying
+
+A cell near the end does not fail cleanly: the transmit burst pulls it under
+the brownout threshold, the chip resets, starts at once and does it again. So,
+on a battery only (`node_espnow/src/PowerGuard.h`):
+
+| | |
+|---|---|
+| measured under **3.2 V** (and over 2.5 V, below which the reading is not the cell's) | sleeps an hour without measuring or transmitting, looks again |
+| after a brownout reset | sleeps an hour first |
+| three crashes in a row | sleeps an hour, then one try an hour |
+| a wake longer than 90 s | cut off; counted as unanswered |
+| unpaired | sweeps on each of the first 30 wakes, then every 15 minutes; RESET starts over |
+
+A node with no divider reads 0 V, "unknown", and is never stopped by the
+voltage. The collector sees an ordinary offline node, its last voltage saying
+why.
+
 ## 6. What this costs the collector
 
 ### Where a reading goes
@@ -555,8 +573,8 @@ Holding BOOT after a reset (not through it: that is the C3's ROM download
 mode) opens a WPA2 access point, `esp-node-XXXX`, serving the shared node
 page from `src/nodecfg/NodePortalPage.h`. It is the one place the ESP-NOW key
 can be typed — it is stored on the node and never sent anywhere. The radio's
-ESP-NOW side is off while it runs; it closes itself after five minutes with
-nobody connected. A node that has never paired and has only the placeholder
+ESP-NOW side is off while it runs; it closes itself after five minutes
+without a request from the page (30 minutes at the most). A node that has never paired and has only the placeholder
 key opens it by itself at power-on, since it cannot do anything else. Its
 cost is irrelevant to the budget: it runs when a person is standing there.
 
@@ -682,9 +700,10 @@ restart into it.
 ### The trial, and going back
 
 The new image is on trial until its first ACK. It rolls itself back to the
-previous slot after **three unanswered wakes**: counted as starts in NVS (on a
-battery every wake is a start, and a crash loop is too) and as unanswered
-wakes in RAM (mains mode starts once). If it never starts at all, the
+previous slot after **ten unanswered wakes**: counted as starts in NVS (on a
+battery every wake is a start; one after a crash counts four, so the third
+crash in a row goes back) and as unanswered wakes in RAM (mains mode starts
+once). If it never starts at all, the
 bootloader already went back and the old firmware notices at boot. Either way
 the old firmware answers the next offer of that exact (image, attempt) with
 `FW_DONE(ROLLED_BACK)`, and the collector shows the target as failed; a Retry

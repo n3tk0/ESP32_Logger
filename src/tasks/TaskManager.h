@@ -55,18 +55,12 @@ public:
 
     // Re-read platform_config.json and refresh the in-memory storageParam
     // fields that StorageTask polls every aggregation tick (currently SDS011
-    // humidity correction).  Called from TaskManager::init() at boot and from
-    // /api/config/platform after sensorManager.reloadConfig() so live UI edits
-    // propagate without a reboot.
+    // humidity correction).  Called from TaskManager::init() at boot.
     // Caller must hold configMutex.
     static void refreshStorageFromPlatform(fs::FS& fs);
 
     // Copy config.logger (sensor rows on/off, interval) to StorageTask.
     static void applyLoggerConfig();
-
-    // Start SlowSensorTask if a reload added a blocking sensor and it is not
-    // running. Call after sensorManager.reloadConfig().
-    static void ensureSlowSensorTask();
 
     // Task handles (public for diagnostics / watchdog)
     static TaskHandle_t hSensor;

@@ -462,6 +462,83 @@ static void test_a_json_round_trip_is_not_a_sensor_change() {
     CHECK(NodeSync::classifyChange(seeded, echo) & NodeSync::CH_RESTART);
 }
 
+static void test_the_setup_network_opens_rarely() {
+    PortalGate g;
+    CHECK(!g.due(0, false, 1000));
+    CHECK(!g.due(2, false, 1000));
+    CHECK(g.due(3, false, 1000));
+    CHECK(!g.due(200, true, 1000));                      // a trial is rolled back instead
+    const uint32_t t = 0xFFFFF000u;                      // the hour spans the millis() wrap
+    g.closed(t);
+    CHECK(!g.due(9, false, t + PortalGate::REOPEN_MS - 1));
+    CHECK(g.due(9, false, t + PortalGate::REOPEN_MS));
+    g.closed(t);
+    g.reset();                                           // WiFi came back in between
+    CHECK(g.due(3, false, t + 1));
+}
+
+static void test_a_silent_link_is_joined_again_then_restarted() {
+    const uint32_t MIN = 60000;
+    LinkWatch w;
+    w.answered();
+    for (int i = 0; i < 3; i++) w.silent(0);
+    CHECK(w.check(true, 14 * MIN, 30000) == LinkWatch::Nothing);
+    CHECK(w.check(false, 15 * MIN, 30000) == LinkWatch::Nothing);   // ensureWifi() is at it
+    CHECK(w.check(true, 15 * MIN, 30000) == LinkWatch::Reassociate);
+    CHECK(w.check(true, 16 * MIN, 30000) == LinkWatch::Nothing);
+    CHECK(w.check(true, 30 * MIN, 30000) == LinkWatch::Reassociate);
+    CHECK(w.check(true, 59 * MIN, 1000) != LinkWatch::Restart);
+    CHECK(w.check(true, 60 * MIN, 1000) == LinkWatch::Restart);     // no heap to POST with
+    CHECK(w.check(false, 24 * 60 * MIN, 30000) == LinkWatch::Restart);
+
+    // One lost POST at a long interval is not a dead link.
+    LinkWatch slow;
+    slow.answered();
+    slow.silent(0);
+    CHECK(slow.check(true, 60 * MIN, 30000) == LinkWatch::Nothing);
+
+    // Two days without WiFi, so no POSTs; then the collector is still starting.
+    // The node holds two days of readings and must not restart over it.
+    LinkWatch back;
+    back.answered();
+    for (uint32_t i = 0; i < 3; i++) back.silent((2880 + i) * MIN);
+    CHECK(back.check(true, 2883 * MIN, 1000) == LinkWatch::Nothing);
+}
+
+static void test_three_crashes_start_without_sensors() {
+    CrashGuard g;
+    memset((void*)&g, 0x5A, sizeof(g));                  // RTC memory after a power-on
+    CHECK(!g.boot(true));
+    CHECK(!g.boot(false));
+    CHECK(!g.boot(false));
+    CHECK(g.boot(false));                                // the third crash
+    g.retrying();
+    CHECK(!g.boot(false));                               // the sensors get one try
+    CHECK(g.boot(false));                                // and it crashed again
+    g.leaving();                                         // a new config: start over
+    CHECK(!g.boot(false));
+    CHECK(!g.boot(false));
+    g.healthy();
+    CHECK(!g.boot(false));
+    CHECK(!g.boot(false));
+    CHECK(g.boot(false));
+    CHECK(!g.boot(true));                                // the reset button
+    memset((void*)&g, 0xFF, sizeof(g));
+    CHECK(!g.boot(false));                               // noise is not a count
+}
+
+static void test_a_post_from_another_site_is_not_the_page() {
+    CHECK(sameOrigin("", "192.168.1.9"));                // curl, the deploy tool
+    CHECK(sameOrigin(nullptr, "192.168.1.9"));
+    CHECK(sameOrigin("http://192.168.1.9", "192.168.1.9"));
+    CHECK(sameOrigin("http://192.168.1.9:80", "192.168.1.9"));
+    CHECK(sameOrigin("http://node-1234.local", "Node-1234.local"));
+    CHECK(!sameOrigin("http://192.168.1.90", "192.168.1.9"));
+    CHECK(!sameOrigin("https://evil.example", "192.168.1.9"));
+    CHECK(!sameOrigin("null", "192.168.1.9"));
+    CHECK(!sameOrigin("http://192.168.1.9", ""));
+}
+
 int main() {
     RUN(test_what_needs_a_restart_and_what_does_not);
     RUN(test_when_the_report_rides_along);
@@ -479,5 +556,9 @@ int main() {
     RUN(test_a_whole_handover);
     RUN(test_metric_names_outlive_the_reading);
     RUN(test_a_json_round_trip_is_not_a_sensor_change);
+    RUN(test_the_setup_network_opens_rarely);
+    RUN(test_a_silent_link_is_joined_again_then_restarted);
+    RUN(test_three_crashes_start_without_sensors);
+    RUN(test_a_post_from_another_site_is_not_the_page);
     return SUMMARY();
 }

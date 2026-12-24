@@ -72,6 +72,10 @@ public:
     /// readTemperature()/readPressure()/readHumidity(): in forced mode the
     /// data registers only change when this is called.
     bool measure() {
+        // ctrl_hum every time, not only in begin(): a dip in the supply resets
+        // the chip to "humidity skipped", and the forced conversion below then
+        // goes on giving temperature and pressure with no humidity, for ever.
+        _write8(0xF2, 0x01);
         _write8(0xF4, CTRL_MEAS_SLEEP | 0x01);   // mode = forced
         // Worst case for 1x/1x/1x is 9.3 ms (datasheet appendix B).
         delay(10);

@@ -88,6 +88,13 @@ bool          rtcValid      = false;
 bool          shouldRestart = false;
 char          g_restartCause[48] = "";
 
+bool          g_restartIsFault = false;
+
+void requestFaultRestart(const char* cause) {
+    if (!shouldRestart) g_restartIsFault = true;
+    requestRestart(cause);
+}
+
 void requestRestart(const char* cause) {
     if (!shouldRestart) strlcpy(g_restartCause, cause ? cause : "", sizeof(g_restartCause));
     shouldRestart = true;
@@ -131,6 +138,10 @@ PendingRtcSet     g_pendingRtcTime = {};
 // Restart circuit breaker — state persists across software resets, NOT power.
 // See Globals.h header block for protocol. (Pillar 3.7 / AUDIT FC.4)
 // ============================================================================
-RTC_DATA_ATTR uint32_t g_resetMagic         = 0;
-RTC_DATA_ATTR uint32_t g_consecutiveResets  = 0;
+// RTC_NOINIT, not RTC_DATA: the bootloader loads .rtc.data from flash again on
+// every reset except a wake from deep sleep, so as RTC_DATA both were 0 after
+// each crash, the count never passed 0 and safe mode never started.
+RTC_NOINIT_ATTR uint32_t g_resetMagic;
+RTC_NOINIT_ATTR uint32_t g_consecutiveResets;
+bool                    g_forceApMode       = false;
 bool                    g_safeMode          = false;

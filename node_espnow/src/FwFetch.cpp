@@ -157,16 +157,16 @@ static void rollBack() {
     esp_restart();
 }
 
-void fwTrialBoot() {
+void fwTrialBoot(bool crashed) {
     loadTrial();
     const esp_partition_t* run = esp_ota_get_running_partition();
     if (!run) return;
-    switch (enfwtrial::onBoot(s_trial, run->address)) {
+    switch (enfwtrial::onBoot(s_trial, run->address, crashed)) {
         case enfwtrial::Boot::None:
             return;
         case enfwtrial::Boot::Counted:
             saveTrial(s_trial);
-            Serial.printf("[fw] on trial: image %08lx, start %u of %u\n",
+            Serial.printf("[fw] on trial: image %08lx, count %u of %u\n",
                           (unsigned long)s_trial.img, (unsigned)s_trial.boots,
                           (unsigned)enfwtrial::MAX_BOOTS);
             return;

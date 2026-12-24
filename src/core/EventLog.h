@@ -40,6 +40,14 @@ void eventLogMigrate();
 /// it takes a mutex and writes flash.
 void eventLogPrintf(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
+/// What a crash left in the RTC log (LogRing.h), kept in a file: `head` as a
+/// line, then `len` bytes of `text`. Past 6 KB the file moves to
+/// CRASH_LOG_OLD_PATH and a new one starts. Both can be downloaded and deleted
+/// on the Files page.
+extern const char* const CRASH_LOG_PATH;
+extern const char* const CRASH_LOG_OLD_PATH;
+void crashLogAppend(const char* head, const char* text, size_t len);
+
 /// The wall-clock time as "2026-10-02 10:12:03" (local zone), or "?" while the
 /// clock is not set. The system clock survives a software reset, a panic and
 /// a watchdog reset on the ESP32, so a boot line written after one of those

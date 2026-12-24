@@ -134,8 +134,7 @@ static void _cleanupPartialInit() {
     TaskManager::startGate = false;  // never leave the gate open on a failed init
 }
 
-// PR #105 follow-up: factored out so /api/config/platform can re-apply SDS011
-// humidity correction live.  StorageTask polls *p (= storageParam) every
+// SDS011 humidity correction from platform_config.json.  StorageTask polls *p (= storageParam) every
 // aggregation tick (see StorageTask.cpp:87-94) and re-arms its LiveAggregator
 // from p->humidityCorrection*, so mutating storageParam here is enough — no
 // task restart required.  Caller must hold configMutex.
@@ -181,17 +180,6 @@ bool TaskManager::_createSlowSensorTask() {
     return xTaskCreatePinnedToCore(slowSensorTaskFunc,     "SlowSensorTask",
                                    STACK_SLOW_SENSOR_TASK, nullptr,
                                    TASK_PRIO_SLOW_SENSOR,  &hSlowSensor, 0) == pdPASS;
-}
-
-// Start SlowSensorTask after a config reload that added the first blocking
-// sensor. Never stops it: removing the sensor leaves an idle task until the
-// next reboot, which is what every boot before this change had anyway.
-void TaskManager::ensureSlowSensorTask() {
-    if (!running || hSlowSensor || !sensorManager.hasBlocking()) return;
-    if (_createSlowSensorTask())
-        Log.println("[TaskManager] SlowSensorTask started for a blocking sensor");
-    else
-        Log.println("[TaskManager] SlowSensorTask FAILED — blocking sensors will not be read until reboot");
 }
 
 bool TaskManager::init(fs::FS& fs) {
@@ -314,8 +302,7 @@ bool TaskManager::init(fs::FS& fs) {
 
     // SlowSensorTask only when a blocking sensor (SDS011, PMS5003, wind) is
     // configured: otherwise its 4 KB stack does nothing but wake every
-    // 500 ms to find no work. ensureSlowSensorTask() starts it later if one
-    // is added from the Sensors page.
+    // 500 ms to find no work. Saving the Sensors page restarts.
     if (sensorManager.hasBlocking() && !_createSlowSensorTask()) {
         Log.println("[TaskManager] SlowSensorTask FAILED"); _cleanupPartialInit(); return false;
     }

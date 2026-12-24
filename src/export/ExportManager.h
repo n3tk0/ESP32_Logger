@@ -56,14 +56,15 @@ public:
     // Send to every exporter whose interval has elapsed (ExportTask loop).
     void tick();
 
-    // Reload config at runtime
-    bool reloadConfig(fs::FS& fs,
-                      const char* cfgPath = "/platform_config.json");
-
     // Set filesystem for spool files (call after the exporters are added) (#4.7)
     void setSpoolFS(fs::FS* fs);
 
     int count() const { return _count; }
+
+    // The unit the latest reading of this metric came with; false when none
+    // has yet. ExportTask only: it writes the table.
+    bool latestUnit(const char* sensorId, const char* metric,
+                    char* out, size_t cap) const;
 
     // True while an enabled exporter sends every reading (Webhook). Only then
     // is a reading that missed exportQueue lost to an exporter; the periodic

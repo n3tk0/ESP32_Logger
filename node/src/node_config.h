@@ -21,7 +21,7 @@
 
 // Reported to the collector as `fw` (docs/NODE_CONFIG.md §1).
 #ifndef NODE_FW_VERSION
-#  define NODE_FW_VERSION "2026.09.1"
+#  define NODE_FW_VERSION "2026.12.1"
 #endif
 
 // ── WiFi ────────────────────────────────────────────────────────────────────
@@ -58,9 +58,10 @@
 
 // ── Identity ────────────────────────────────────────────────────────────────
 // The name this node posts under. The collector's remote sensor config must
-// name the same string in its "node" field.
+// name the same string in its "node" field. "" = "node-" and the chip's id,
+// so two nodes flashed from one .bin do not post under one name.
 #ifndef NODE_ID
-#  define NODE_ID "balcony"
+#  define NODE_ID ""
 #endif
 
 // ── Timing ──────────────────────────────────────────────────────────────────

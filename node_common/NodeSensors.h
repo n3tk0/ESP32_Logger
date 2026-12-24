@@ -84,6 +84,11 @@ void nodeSensorsIdle(const nodecfg::NodeConfig& cfg, uint32_t nextTick, uint32_t
 /// before at least that much has passed.
 void nodeSensorsSetWait(void (*wait)(uint32_t ms));
 
+/// How many entries are fully up: answering, and a ds18b20 bus with as many
+/// probes as its config says. Fewer than cfg.sensor_count = call
+/// nodeSensorsBegin() again now and then; it touches only the missing ones.
+int nodeSensorsUp();
+
 /// Short human description for the boot log and /api/status,
 /// e.g. "bmx280@0x76 ok, ds18b20x2@GPIO12 ok, pulse@GPIO4 rain".
 const char* nodeSensorsDescribe();

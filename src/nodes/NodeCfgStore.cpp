@@ -30,12 +30,13 @@ struct Entry {
     bool           espnow;
     uint8_t        id;            ///< ESP-NOW radio id
     bool           haveProbes;    ///< a reported config has been seen
-    uint32_t       seenMs;        ///< WiFi: millis()|1 of its last POST; 0 = none since boot
+    uint32_t       seenMs;        ///< WiFi: millis() of its last POST; 0 = none since boot
     uint16_t       told;          ///< highest rev the node was told or ran (ncr::revAfter)
     uint8_t        loadFails;     ///< POSTs in a row whose file was there but would not load
     char           name[NODE_NAME_MAX + 1];    ///< WiFi: the key
     char           dname[NODE_NAME_MAX + 1];   ///< desired name (a WiFi rename)
     char           sname[NODE_NAME_MAX + 1];   ///< WiFi: name in the last full reply
+    ncr::DevTrack  dev;           ///< WiFi: which board posts under this name
     NodeCfgSummary s;
     ncr::ProbeMap  probes;
 };
@@ -102,6 +103,38 @@ static Entry* alloc(bool espnow, const char* name, uint8_t id) {
 // Files — every access under fsMutex (Pillar 1.3)
 // ============================================================================
 
+// Carried out by loop(): the sensor list is platform_config.json, too big a
+// document to edit from the web task in the middle of a node's POST.
+struct Renamed { bool espnow; char from[NODE_NAME_MAX + 1], to[NODE_NAME_MAX + 1]; };
+static Renamed  s_renamed[4];
+static uint8_t  s_renamedN = 0;
+static portMUX_TYPE s_renMux = portMUX_INITIALIZER_UNLOCKED;
+
+void nodeCfgNoteRename(bool espnow, const char* from, const char* to) {
+    if (!from || !to || !*from || !*to || strcmp(from, to) == 0) return;
+    taskENTER_CRITICAL(&s_renMux);
+    if (s_renamedN < 4) {
+        s_renamed[s_renamedN].espnow = espnow;
+        copyStr(s_renamed[s_renamedN].from, sizeof(Renamed::from), from);
+        copyStr(s_renamed[s_renamedN].to, sizeof(Renamed::to), to);
+        s_renamedN++;
+    }
+    taskEXIT_CRITICAL(&s_renMux);
+}
+
+bool nodeCfgTakeRename(bool& espnow, char from[NODE_NAME_MAX + 1], char to[NODE_NAME_MAX + 1]) {
+    taskENTER_CRITICAL(&s_renMux);
+    const bool have = s_renamedN > 0;
+    if (have) {
+        espnow = s_renamed[0].espnow;
+        memcpy(from, s_renamed[0].from, sizeof(Renamed::from));
+        memcpy(to, s_renamed[0].to, sizeof(Renamed::to));
+        memmove(&s_renamed[0], &s_renamed[1], sizeof(Renamed) * (size_t)(--s_renamedN));
+    }
+    taskEXIT_CRITICAL(&s_renMux);
+    return have;
+}
+
 static bool readJson(const char* path, JsonDocument& doc) {
     return jsonFromFileLocked(LittleFS, path, doc, fsMutex);
 }
@@ -134,6 +167,29 @@ static bool loadEntry(const Entry& e, JsonDocument& doc) {
     return readJson(p, doc) && doc["desired"].is<JsonObject>();
 }
 
+/// loadEntry(), and on a failure whether the entry should be given up.
+///
+/// Gone only when the file is not there. A read that failed with the file
+/// still there (no heap for the parse, fsMutex busy) says nothing about it:
+/// dropping the entry then let the node's report overwrite the file, desired
+/// edits and all. Three in a row is not a busy moment: the file is damaged
+/// (torn write, bad JSON). Then it goes the old way, rebuilt from the node's
+/// report, rather than shutting the node out for good.
+enum class Load : uint8_t { Ok, Busy, Gone };
+static Load loadOrGiveUp(Entry& e, JsonDocument& doc) {
+    if (loadEntry(e, doc)) { e.loadFails = 0; return Load::Ok; }
+    char p[ncr::PATH_CAP];
+    pathOf(e, p);
+    bool exists = true;
+    {
+        MutexGuard g(fsMutex, pdMS_TO_TICKS(2000));
+        if (!fsMutex || g.isLocked()) exists = LittleFS.exists(p);
+    }
+    if (exists && ++e.loadFails < 3) return Load::Busy;
+    if (exists) Log.printf("[nodecfg] %s would not load, rebuilding\n", p);
+    return Load::Gone;
+}
+
 /// The `error` object of a rejected rev — {field, reason} — or null.
 static void putError(JsonVariant dst, const NodeCfgSummary& s) {
     if (s.status != ncr::ST_REJECTED) { dst.set(nullptr); return; }
@@ -150,6 +206,7 @@ static bool saveEntry(const Entry& e, JsonDocument& doc) {
     doc["status"]      = ncr::statusName(e.s.status);
     doc["ho_rev"]      = e.s.hoRev;
     doc["told_rev"]    = e.told;
+    if (e.dev.dev) doc["dev"] = e.dev.dev;
     putError(doc["error"], e.s);
     const uint32_t now = (uint32_t)time(nullptr);
     if (now >= 1000000000u) doc["seen"] = now;
@@ -307,6 +364,7 @@ void nodeCfgBegin() {
         e->s.applied = d["applied_rev"] | 0;
         e->s.hoRev   = d["ho_rev"] | 0;
         e->told      = d["told_rev"] | 0;
+        e->dev.dev   = d["dev"] | 0UL;
         e->s.status  = ncr::statusParse(d["status"] | "");
         if (e->s.status == ncr::ST_NONE)
             e->s.status = ncr::statusAfterApplied(ncr::ST_PENDING, e->s.rev, e->s.applied);
@@ -330,12 +388,17 @@ uint32_t nodeCfgGeneration() { return s_gen; }
 
 void nodeCfgPutSummary(JsonObject node, bool espnow, const char* name, uint8_t id) {
     NodeCfgSummary s;
+    bool conflict = false;
     {
         NC_LOCK(500, );
         const Entry* e = find(espnow, name, id);
         if (!e) return;
         s = e->s;
+        conflict = !espnow && e->dev.conflict(millis());
     }
+    // Two boards posting under one name: their readings are mixed and each
+    // edit reaches whichever asks first.
+    if (conflict) node["conflict"] = true;
     char key[ncr::KEY_CAP];
     ncr::formatKey(key, espnow, name, id);
     JsonObject c = node["cfg"].to<JsonObject>();
@@ -354,6 +417,7 @@ void nodeCfgIngest(const char* node, JsonObjectConst body, JsonObject reply) {
     const long cr = body["cfg_rev"] | -1L;        // absent or not a whole number: -1
     if (cr < 0 || cr > 0xFFFF || !ncr::validName(node)) return;
     const uint16_t nodeRev = (uint16_t)cr;
+    const uint32_t dev     = body["dev"] | 0UL;   // the board's chip id; 0 = older firmware
     JsonObjectConst rep = body["cfg"];
     JsonObjectConst ce  = body["cfg_error"];
 
@@ -364,14 +428,22 @@ void nodeCfgIngest(const char* node, JsonObjectConst body, JsonObject reply) {
         // A node the collector renamed now posts under its new name. Its file
         // is still under the old one; move it rather than lose it.
         for (Entry& x : s_e) {
-            if (!x.used || x.espnow || !ncr::renamedTo(node, x.dname, x.sname)) continue;
+            // Or it was renamed on its own page: the same board, whose old
+            // name has gone quiet because this is it.
+            if (!x.used || x.espnow) continue;
+            if (!ncr::renamedTo(node, x.dname, x.sname) && !x.dev.renamedBoard(dev, millis()))
+                continue;
             renaming = true;
             char from[ncr::PATH_CAP], to[ncr::PATH_CAP];
             pathOf(x, from);
             ncr::filePath(to, false, node, 0);
             MutexGuard g(fsMutex, pdMS_TO_TICKS(2000));
             if (fsMutex && !g.isLocked()) break;
-            if (LittleFS.rename(from, to)) { copyStr(x.name, sizeof(x.name), node); e = &x; }
+            if (LittleFS.rename(from, to)) {
+                nodeCfgNoteRename(false, x.name, node);
+                copyStr(x.name, sizeof(x.name), node);
+                e = &x;
+            }
             break;
         }
     }
@@ -386,26 +458,9 @@ void nodeCfgIngest(const char* node, JsonObjectConst body, JsonObject reply) {
 
     Work* w = new (std::nothrow) Work;
     if (!w) return;
-    bool haveFile = e && loadEntry(*e, w->doc);
-    if (haveFile) e->loadFails = 0;
-    if (e && !haveFile) {
-        // Gone only when the file is not there. A read that failed with the
-        // file still there (no heap for the parse, fsMutex busy) says nothing
-        // about it: dropping the entry then asked the node for its report
-        // (`cfg_want`) and the report overwrote the file, desired edits and
-        // all. Try again on the next POST instead.
-        char p[ncr::PATH_CAP];
-        pathOf(*e, p);
-        bool exists = true;
-        {
-            MutexGuard g(fsMutex, pdMS_TO_TICKS(2000));
-            if (!fsMutex || g.isLocked()) exists = LittleFS.exists(p);
-        }
-        // Three in a row is not a busy moment: the file is damaged (torn
-        // write, bad JSON). Then it goes the old way, rebuilt from the
-        // node's report, rather than shutting the node out for good.
-        if (exists && ++e->loadFails < 3) { delete w; return; }
-        if (exists) Log.printf("[nodecfg] %s would not load, rebuilding\n", p);
+    const Load got = e ? loadOrGiveUp(*e, w->doc) : Load::Ok;
+    if (got == Load::Busy) { delete w; return; }      // again on the next POST
+    if (got == Load::Gone) {
         e->used = false;                  // the file went; so does the entry
         e = nullptr;
         if (rep.isNull()) { reply["cfg_want"] = true; delete w; return; }
@@ -413,6 +468,8 @@ void nodeCfgIngest(const char* node, JsonObjectConst body, JsonObject reply) {
 
     bool     save    = false;
     bool     adopted = false;
+    // Whose board this is. The change is saved once, not on every POST.
+    if (e && e->dev.seen(dev, millis())) save = true;
     uint16_t refused = 0;
     // A rev past the desired one (a restored node, a report refused below)
     // is one the next edit must not reuse.
@@ -447,6 +504,7 @@ void nodeCfgIngest(const char* node, JsonObjectConst body, JsonObject reply) {
             if (w->hoKept) ncr::secretsEdited(ncr::SEC_NPASS, w->cfg, known, dirty);
             w->doc["sec_known"] = known;
             w->doc["sec_dirty"] = dirty;
+            e->dev.seen(dev, millis());      // allocated just now, perhaps
             adopted = true;
         } else if (!e) {
             delete w;
@@ -471,7 +529,7 @@ void nodeCfgIngest(const char* node, JsonObjectConst body, JsonObject reply) {
     }
 
     if (e) {
-        e->seenMs = millis() | 1;
+        e->seenMs = ncr::DevTrack::stamp(millis());
         switch (ncr::ingestReply(adopted, e->s.status, e->s.rev, applied, refused)) {
             case ncr::REPLY_REV:
                 // The rev its edit was adopted at — which is behind the
@@ -523,7 +581,15 @@ void nodeCfgEspnowReport(uint8_t id, const char* json, size_t len,
             break;
         }
         JsonObjectConst rep = w->aux.as<JsonObjectConst>();
-        if (e && !loadEntry(*e, w->doc)) { e->used = false; e = nullptr; }
+        // As for a WiFi node: a file that is there but would not load now is
+        // left alone. The node was answered already, so this report is lost;
+        // it reports again after its next start or local edit.
+        const Load got = e ? loadOrGiveUp(*e, w->doc) : Load::Ok;
+        if (got == Load::Busy) {
+            Log.printf("[nodecfg] node %u: config busy, report not kept\n", id);
+            break;
+        }
+        if (got == Load::Gone) { e->used = false; e = nullptr; }
 
         const bool     local = rep["local"] | false;
         const uint16_t rrev  = rep["rev"] | 0;
@@ -591,14 +657,16 @@ void nodeCfgEspnowAck(uint8_t id, uint16_t rev, bool ok, const char* field, cons
     delete w;
 }
 
-size_t nodeCfgRadioDoc(uint8_t id, char* buf, size_t cap, uint16_t& rev) {
+size_t nodeCfgRadioDoc(uint8_t id, char* buf, size_t cap, uint16_t& rev, bool& retry) {
+    retry = true;
     NC_LOCK(2000, 0);
     const Entry* e = find(true, nullptr, id);
-    if (!e || !ncr::shouldSend(e->s.status, e->s.rev, e->s.applied)) return 0;
+    if (!e || !ncr::shouldSend(e->s.status, e->s.rev, e->s.applied)) { retry = false; return 0; }
     Work* w = new (std::nothrow) Work;
     if (!w) return 0;
     size_t n = 0;
     if (loadEntry(*e, w->doc)) {
+        retry = false;
         // `desired` of an ESP-NOW node was written from a config whose
         // transport is espnow, so it has no `net` and no secrets to strip.
         JsonVariantConst d = w->doc["desired"];

@@ -6,6 +6,7 @@
 #include "../pipeline/DataPipeline.h"
 #ifdef FEATURE_KINDLE_DASHBOARD
 #  include "../pipeline/TrendRing.h"
+#  include "../web/KindleDashboard.h"   // kindleNoteReading
 #endif
 #include "../core/SensorTypes.h"
 #include "../alerts/AlertEngine.h"
@@ -42,7 +43,10 @@ static bool isPlausible(const SensorReading& r) {
     if (strcmp(m, "aqi")         == 0) return (r.value >= 1.0f  && r.value <= 5.0f);
     if (strcmp(m, "flow_rate")   == 0) return (r.value >= 0.0f  && r.value < 1000.0f);
     if (strcmp(m, "wind_speed")  == 0) return (r.value >= 0.0f  && r.value < 150.0f);
-    if (strcmp(m, "co2")         == 0) return (r.value >= 400.0f && r.value < 10000.0f);
+    // Outdoor air is about 425 ppm and the sensors are good to +-40 or so, so a
+    // window reading just under 400 is a measurement. An SCD4x that is not
+    // ready reads 0.
+    if (strcmp(m, "co2")         == 0) return (r.value >= 250.0f && r.value < 10000.0f);
     if (strcmp(m, "voltage")     == 0) return (r.value >= 0.0f  && r.value < 1000.0f);
     if (strcmp(m, "current")     == 0) return (r.value >= 0.0f  && r.value < 1000.0f);
     if (strcmp(m, "uv_index")    == 0) return (r.value >= 0.0f  && r.value <= 20.0f);
@@ -121,6 +125,9 @@ void processingTaskFunc(void* /*param*/) {
         // measured. This is the chart where an outage stops being a gap.
         if (r.quality != QUALITY_ERROR) {
             trendRing.add(r);
+            // The dashboard's own copy of what its places show, which the web
+            // ring forgets within minutes.
+            if (!backfilled) kindleNoteReading(r);
         }
 #endif
 

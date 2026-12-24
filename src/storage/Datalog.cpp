@@ -1,4 +1,5 @@
 #include "Datalog.h"
+#include "DatalogRotation.h"
 #include "../core/LogRing.h"   // Log: Serial + the RTC log ring (/api/log)
 #include "../core/Globals.h"
 #include "../managers/DataLogger.h"      // flushLogBufferToFS (a stub off legacy builds)
@@ -50,6 +51,17 @@ LineCount& lcFor(fs::FS& fs) {
 bool lcValid(fs::FS& fs, const char* path, size_t size) {
     const LineCount& c = lcFor(fs);
     return c.fs == &fs && c.size == size && strcmp(c.path, path) == 0;
+}
+
+// Time of the last row written to the active file, per filesystem like the
+// counts above, for the date rotation (DatalogRotation.h). 0 after a boot.
+struct LastRow { const fs::FS* fs; char path[72]; uint32_t epoch; };
+LastRow s_lastRows[2] = {};
+
+LastRow& lastRowFor(fs::FS& fs) {
+    if (s_lastRows[1].fs == &fs) return s_lastRows[1];
+    if (s_lastRows[0].fs == &fs || !s_lastRows[0].fs) return s_lastRows[0];
+    return s_lastRows[1];
 }
 
 class ColsLock {
@@ -142,34 +154,11 @@ bool saveCols(fs::FS& fs, SemaphoreHandle_t lock) {
     }
     return atomicWrite(fs, COLS_PATH, [&](File& f) {
         // Through Print&: the serializer the firmware already carries.
-        return serializeJson(doc, static_cast<Print&>(f)) > 0;
+        return !doc.overflowed() && serializeJson(doc, static_cast<Print&>(f)) > 0;
     }, lock);
 }
 
 // ── file helpers ────────────────────────────────────────────────────────────
-
-// Days since 1970-01-01 of a civil date (H. Hinnant's days_from_civil).
-long civilDays(int y, int m, int d) {
-    y -= m <= 2;
-    const long era = (y >= 0 ? y : y - 399) / 400;
-    const unsigned yoe = (unsigned)(y - era * 400);
-    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return era * 146097L + (long)doe - 719468L;
-}
-
-// Which rotation period a moment falls in, in local time; -1 = no periods.
-long periodOf(uint32_t epoch, uint8_t rotation, struct tm* lt) {
-    time_t t = (time_t)epoch;
-    localtime_r(&t, lt);
-    const long days = civilDays(lt->tm_year + 1900, lt->tm_mon + 1, lt->tm_mday);
-    switch (rotation) {
-        case ROTATION_DAILY:   return days;
-        case ROTATION_WEEKLY:  return (days + 3) / 7;   // weeks start on Monday
-        case ROTATION_MONTHLY: return (lt->tm_year + 1900L) * 12 + lt->tm_mon;
-        default:               return -1;
-    }
-}
 
 // Moves the active file aside as <stem>_<suffix><ext>, keeping its history
 // reachable from the Dashboard's file list. A failed rename leaves the file
@@ -188,6 +177,57 @@ void archive(fs::FS& fs, const char* path, const char* suffix) {
     if (fs.rename(path, dst)) Log.printf("[datalog] %s -> %s\n", path, dst);
     else                      Log.printf("[datalog] could not move %s aside\n", path);
     lcFor(fs).path[0] = '\0';
+}
+
+// On LittleFS the finished files share about a megabyte with the web page and
+// the settings, and nothing ever removed them: a daily log filled the flash
+// within weeks, and from then on neither rows nor settings could be written.
+// Below DL_FREE_MIN the oldest finished file goes, one after another. Never
+// the active one, and never anything on an SD card.
+constexpr size_t DL_FREE_MIN = 64 * 1024;
+
+void pruneArchives(fs::FS& fs, const char* path) {
+    if (&fs != static_cast<fs::FS*>(&LittleFS)) return;
+    const char* slash = strrchr(path, '/');
+    const char* base  = slash ? slash + 1 : path;
+    const char* dot   = strrchr(base, '.');
+    if (!dot) dot = base + strlen(base);
+    char dir[72];
+    snprintf(dir, sizeof(dir), "%.*s", slash && slash != path ? (int)(slash - path) : 1, slash ? path : "/");
+
+    for (int k = 0; k < 8; k++) {
+        const size_t total = LittleFS.totalBytes(), used = LittleFS.usedBytes();
+        if (total <= DL_FREE_MIN * 2 || used + DL_FREE_MIN <= total) return;
+        // The oldest "<stem>_….<ext>" (archive() names them so).
+        char   oldest[72] = "";
+        time_t oldestAt = 0;
+        size_t oldestSize = 0;
+        File d = fs.open(dir);
+        while (d) {
+            File f = d.openNextFile();
+            if (!f) break;
+            const char* n = strrchr(f.name(), '/');
+            n = n ? n + 1 : f.name();
+            const size_t ln = strlen(n), le = strlen(dot);
+            const time_t at = f.getLastWrite();
+            if (!f.isDirectory() && ln < sizeof(oldest) &&
+                strncmp(n, base, dot - base) == 0 && n[dot - base] == '_' &&
+                ln > le && strcmp(n + ln - le, dot) == 0 &&
+                (!oldest[0] || at < oldestAt)) {
+                strlcpy(oldest, n, sizeof(oldest));
+                oldestAt = at;
+                oldestSize = f.size();
+            }
+            f.close();
+        }
+        if (d) d.close();
+        if (!oldest[0]) return;
+        char full[152];
+        snprintf(full, sizeof(full), "%s%s%s", dir, dir[1] ? "/" : "", oldest);
+        if (!fs.remove(full)) return;
+        Log.printf("[datalog] flash almost full: removed the oldest log %s (%u B)\n",
+                   full, (unsigned)oldestSize);
+    }
 }
 
 int countLines(fs::FS& fs, const char* path, size_t size) {
@@ -387,7 +427,7 @@ bool datalogSamePeriod(uint32_t a, uint32_t b) {
     struct tm lt;
     const uint8_t rot = config.datalog.rotation;
     if (a < 1000000000UL || b < 1000000000UL) return true;
-    return periodOf(a, rot, &lt) == periodOf(b, rot, &lt);
+    return dlPeriodOf(a, rot, &lt) == dlPeriodOf(b, rot, &lt);
 }
 
 // ============================================================================
@@ -406,6 +446,18 @@ int datalogAppend(fs::FS& fs, const char* header, const char* lines,
             if (!fs.exists(dir)) fs.mkdir(dir);
         }
     }
+
+    LastRow& last = lastRowFor(fs);
+    if (last.fs != &fs || strcmp(last.path, path) != 0) {
+        last.fs = &fs;
+        strlcpy(last.path, path, sizeof(last.path));
+        last.epoch = 0;
+    }
+
+    // Free space on the first write of a boot, after every rotation, and now
+    // and then in between: measuring it walks the whole filesystem.
+    static uint8_t s_sincePrune = 0;
+    bool prune = (s_sincePrune++ & 63) == 0;
 
     // Rotation and the header, on the file as it stands.
     size_t size = 0;
@@ -427,11 +479,8 @@ int datalogAppend(fs::FS& fs, const char* header, const char* lines,
             const uint8_t rot = config.datalog.rotation;
             struct tm lt;
             char suffix[24] = "";
-            // Both times must be real clock times: a row stamped before the
-            // clock was set would otherwise start a new file every write.
-            const long period = epoch > 1000000000UL ? periodOf(epoch, rot, &lt) : -1;
-            if (period >= 0 && lastWrite > 1000000000L &&
-                periodOf((uint32_t)lastWrite, rot, &lt) != period) {
+            if (dlDateRotates(rot, last.epoch, lastWrite > 0 ? (uint32_t)lastWrite : 0,
+                              epoch, &lt)) {
                 if (rot == ROTATION_MONTHLY) strftime(suffix, sizeof(suffix), "%Y-%m", &lt);
                 else                         strftime(suffix, sizeof(suffix), "%Y-%m-%d", &lt);
             } else if (size == 0) {
@@ -443,9 +492,10 @@ int datalogAppend(fs::FS& fs, const char* header, const char* lines,
                 localtime_r(&t, &lt);
                 strftime(suffix, sizeof(suffix), "%Y%m%d-%H%M%S", &lt);
             }
-            if (suffix[0]) { archive(fs, path, suffix); size = 0; }
+            if (suffix[0]) { archive(fs, path, suffix); size = 0; prune = true; }
         }
     }
+    if (prune) pruneArchives(fs, path);
 
     if (size > 0 && !trim(fs, path, size, nLines)) {
         // Not appending, rather than deleting the file: the usual reason the
@@ -476,6 +526,7 @@ int datalogAppend(fs::FS& fs, const char* header, const char* lines,
     }
     const size_t after = f.size();
     f.close();
+    if (written > 0) last.epoch = dlNewestRow(last.epoch, epoch);
 
     // Keep the line count in step with the file instead of recounting it.
     const int hdr = before == 0 ? 1 : 0;

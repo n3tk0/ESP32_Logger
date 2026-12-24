@@ -350,15 +350,16 @@ jobs:
             echo "- **curl** —"
             echo
             echo '```'
+            echo "TOKEN=\$(curl -s http://<device>/api/csrf-token | sed 's/.*\"token\":\"\([^\"]*\)\".*/\1/')"
             echo "curl -F 'update=@${{ steps.out.outputs.name }}' \\"
-            echo "  'http://<device>/do_update?sha256=${{ steps.out.outputs.sha }}'"
+            echo "  \"http://<device>/do_update?csrf=\$TOKEN&sha256=${{ steps.out.outputs.sha }}\""
             echo '```'
             echo
             echo "The device hashes what it receives and refuses the update when the"
             echo "digest does not match, so a truncated upload cannot half-flash it."
             echo
             echo "This is the application image only. If this build changes anything"
-            echo "under \`www/\`, upload the filesystem too: \`python3 tools/upload_www.py\`."
+            echo "under \`www/\`, upload the web files too: \`python3 tools/upload_www.py <device ip>\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload

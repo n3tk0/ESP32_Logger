@@ -57,6 +57,14 @@ public:
     // Snooze one rule by id until `until_ts` (unix ts; 0 = clear snooze).
     bool snooze(const char* ruleId, uint32_t until_ts);
 
+    // Whether a rule on this very sensor and metric is firing now, and what it
+    // says: its operator into `op` (4 bytes) and its threshold. `firing` alone
+    // does not answer that: evaluate() leaves a rule it skips, snoozed or
+    // switched off, as it was. A sensor that has gone quiet leaves its rule
+    // firing too, and that is the caller's to know.
+    bool firingRule(const char* sensor, const char* metric, uint32_t nowTs,
+                    char* op, float& threshold) const;
+
     // Toast queue — consumed by GET /api/alerts/toasts endpoint.
     bool popToast(AlertToast& out);
     bool hasToasts() const;

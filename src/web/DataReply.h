@@ -88,7 +88,7 @@ struct DataReply {
             if (next >= count) break;
             const Pt& p = pts[next];
             char valBuf[16];
-            snprintf(valBuf, sizeof(valBuf), "%.4g", p.v);
+            snprintf(valBuf, sizeof(valBuf), "%.6g", p.v);
             // Include metric and unit so clients can display axes correctly (#12)
             int k = snprintf(line, sizeof(line),
                              "%s{\"ts\":%u,\"v\":%s,\"metric\":\"%s\",\"unit\":\"%s\"}",

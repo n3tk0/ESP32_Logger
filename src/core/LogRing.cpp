@@ -97,6 +97,11 @@ void logRingBegin() {
     s_ready = true;
 }
 
+size_t logRingPrevTail(const char** out) {
+    if (out) *out = s_log.prev;
+    return s_ready ? s_log.prevLen : 0;
+}
+
 LogRingView logRingView() {
     LogRingView v{};
     portENTER_CRITICAL(&s_mux);

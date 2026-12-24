@@ -87,9 +87,11 @@ Modules that currently override `start()`:
 ### SensorManager reload
 
 `SensorManager::tickFiltered` acquires `configMutex` before iterating
-`_sensors[]`. `reloadConfig` acquires the same mutex in write-mode. This
-prevents use-after-free when a reload deletes a plugin while the sensor task
-is iterating (`AUDIT 3.19`, fixed in R14, `SensorManager::tickFiltered()` in `src/sensors/SensorManager.cpp`).
+`_sensors[]` (`AUDIT 3.19`, fixed in R14, `SensorManager::tickFiltered()` in
+`src/sensors/SensorManager.cpp`). The sensor list is built once at boot: the
+live reload it guarded against (`/api/config/platform`) had no caller left and
+is gone, the Sensors page saves and restarts. Whoever brings a reload back
+must take the same mutex around `_destroyAll()`.
 
 ### AlertEngine MQTT publish
 
@@ -208,7 +210,7 @@ configMutex  →  fsMutex  →  wireMutex  →  rtcMutex  →  webDataMutex  →
 
 - `configMutex` covers ALL of `DeviceConfig` AND all sensor plugin objects accessible via `SensorManager`.
 - `SensorManager::tickFiltered` MUST acquire `configMutex` in read-mode (or use a shared/exclusive variant) before iterating `_sensors[]`. (Eliminates AUDIT 3.19 / 15.3 use-after-free on reload.)
-- `reloadConfig` MUST acquire in write-mode; if any reader holds it, wait or 503.
+- Any runtime reload of the sensor list MUST hold it around `_destroyAll()`; if a reader holds it, wait or 503.
 
 ### 1.6 Blocking I/O contract
 
@@ -387,15 +389,15 @@ Implementation contract:
 
 ### 3.7 Restart circuit breaker
 
-- A monotonic restart counter MUST live in RTC slow memory.
+- A monotonic restart counter MUST live in RTC slow memory, as `RTC_NOINIT_ATTR` with a magic word. `RTC_DATA_ATTR` is loaded from flash again on every reset except a deep-sleep wake, so a counter there is always 0 after a crash.
 - On boot, if `consecutive_resets_within_60s >= 3`, enter SAFE_MODE: skip `_initPlatform`, skip sensor pipeline, start AP-only web server with the failsafe UI.
 - Manual `/restart` and `/factory_reset` MUST zero the counter.
 - This is the single mitigation for the FC.4 brick scenario; it is mandatory.
 
 ### 3.8 OTA confirmation policy
 
-- `OtaManager::confirm()` MUST NOT be called from the `shouldRestart` path nor `_doSleep`. (Closes FC.1.)
-- The 90 s `tick()` deadline is the ONLY auto-confirmation path. A buggy image that crashes in < 90 s must never get confirmed.
+- `verifyRollbackLater()` MUST return true (`OtaManager.cpp`). Without it the Arduino core marks the image valid before `setup()` and none of this has any effect.
+- The auto-confirmation paths are the `tick()` deadline and `OtaManager::confirmHealthyStop()`: a restart the user asked for or a deep sleep, which would otherwise roll back a good image. A restart after a fault (`requestFaultRestart()`) MUST NOT confirm. A buggy image that crashes in < 90 s must never get confirmed.
 - Manual `/api/ota/confirm` requires CSRF + a user prompt.
 
 ---

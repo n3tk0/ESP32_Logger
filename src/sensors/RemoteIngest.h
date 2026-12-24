@@ -138,6 +138,28 @@ public:
     /// again as the drain makes room. Never negative.
     int historyRoom() const;
 
+    // ── Who drains what ─────────────────────────────────────────────────────
+    //
+    // The history queue is shared and each node's own `remote` sensor empties
+    // its part, so a node nobody listens for — new, or renamed while its
+    // sensor kept the old name — used to fill it for good, and with it stop
+    // every other HTTP node whose backlog had to go through it.
+
+    /// A plugin starts / stops draining `nodeId`. Called once each per plugin.
+    void listen(const char* nodeId);
+    void unlisten(const char* nodeId);
+    bool isHeard(const char* nodeId) const;
+
+    /// How many historical readings `nodeId` may hand over now: 0 when nothing
+    /// drains it, otherwise the free places — counting those held by nodes
+    /// nobody drains, which are shed first — up to NODE_SHARE per node, so one
+    /// node's outage leaves room for another's.
+    int historyRoomFor(const char* nodeId) const;
+
+    /// A node now posts under another name: what the mailbox holds of it
+    /// follows, so the old name stops being listed as a silent node.
+    void renameNode(const char* from, const char* to);
+
     /// Copy every metric held for `nodeId` into `out`, up to `maxOut`.
     /// Fills metric/value/unit/timestamp/quality only — SensorManager
     /// overwrites sensorId and sensorType from the plugin instance.
@@ -227,6 +249,10 @@ private:
 #  define REMOTE_HISTORY_SLOTS 64
 #endif
     static constexpr int MAX_HISTORY = REMOTE_HISTORY_SLOTS;
+    static constexpr int NODE_SHARE  = MAX_HISTORY * 3 / 4;
+    /// A full mailbox gives up the slots of a node that nobody drains and that
+    /// has been silent this long, before it refuses a new pair.
+    static constexpr uint32_t RECYCLE_MS = 3600000UL;
     static_assert(MAX_ENTRIES <= 255, "Hist::entry is a uint8_t");
 
     /// The node, metric and unit are the entry's (`_e[entry]`): a queued
@@ -260,6 +286,16 @@ private:
     /// spinlock covers only the linear copy; the O(n²) dedup runs after it
     /// is released.
     int _snapshotNodes(char (&out)[MAX_ENTRIES][MAX_NODE_ID]) const;
+
+    /// Whether a plugin drains `nodeId`. Caller holds _mux.
+    bool _heardLocked(const char* nodeId) const;
+
+    // The nodes a `remote` sensor drains, one row per plugin. A row more than
+    // the table holds sets _allHeard, which turns the distinction off rather
+    // than treat a configured sensor's node as nobody's.
+    static constexpr int MAX_LISTENERS = 16;
+    char _listen[MAX_LISTENERS][MAX_NODE_ID] = {};
+    bool _allHeard = false;
 
     Entry _e[MAX_ENTRIES] = {};
     Hist  _h[MAX_HISTORY] = {};

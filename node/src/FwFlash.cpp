@@ -64,6 +64,8 @@ bool FwFlash::write(const uint8_t* p, size_t n) {
             return false;
         }
     }
+    if (_written <= NodeFw::FLASH_MODE_OFFSET && _written + n > NodeFw::FLASH_MODE_OFFSET)
+        _mode = p[NodeFw::FLASH_MODE_OFFSET - _written];
     nodefw::scanFeed(_scan, p, n);
     // Update.write() takes a non-const pointer and does not write through it:
     // it copies into its own sector buffer (Updater.cpp:449, 458).

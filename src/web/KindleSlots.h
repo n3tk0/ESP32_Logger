@@ -281,6 +281,8 @@ inline const KdMetricStyle* kdMetricStyles(int& count) {
         { "aqi",             "AQI",    "AQI",     0, "" },
         { "co2",             "CO₂",    "CO₂",     0, "ppm" },
         { "eco2",            "eCO₂",   "eCO₂",    0, "ppm" },
+        { "iaq",             "IAQ",    "IAQ",     0, "" },
+        { "tvoc_est",        "TVOC",   "TVOC",    0, "ppb" },
         { "tvoc",            "TVOC",   "TVOC",    0, "ppb" },
         { "pm1",             "PM1",    "PM1",     0, "µg/m³" },
         { "pm25",            "PM2.5",  "PM2.5",   0, "µg/m³" },

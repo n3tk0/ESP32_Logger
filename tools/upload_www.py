@@ -1,85 +1,36 @@
 #!/usr/bin/env python3
-"""Upload dist/www/*.gz files to ESP32 Water Logger via HTTP."""
-import requests, os, sys, time
+"""
+upload_www.py — build the web UI and upload it to a Collector over WiFi.
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://192.168.1.3"
-DIST = os.path.join(os.path.dirname(__file__), "..", "dist", "www")
+    python3 tools/upload_www.py <device ip>
 
-# Connectivity check
-try:
-    r = requests.get(f"{BASE}/api/sysinfo", timeout=3)
-    print(f"Device online ({r.status_code})")
-except Exception as e:
-    print(f"NOT reachable: {e}")
-    sys.exit(1)
+Steps 1 and 8 of the deploy tool (tools/deploy_core.py), without its menu.
+This used to be a second uploader: it deleted /www before it knew that the new
+files would fit, ignored every refused request and ended with "All done!"
+whatever had happened. One implementation is enough. The exit code is not 0
+when a file did not get through.
+"""
+from __future__ import annotations
 
-# Mutating endpoints (/upload, /delete, /mkdir) require the per-boot CSRF
-# token as a ?csrf= param, else they 403. Fetch it once and pass it along.
-CSRF = ""
-try:
-    CSRF = requests.get(f"{BASE}/api/csrf-token", timeout=3).json().get("token", "") or ""
-    print("Fetched CSRF token" if CSRF else "WARN: no CSRF token returned")
-except Exception as e:
-    print(f"WARN: could not fetch CSRF token ({e}); requests may 403")
+import sys
+from pathlib import Path
 
-# Clean old www files
-print("Cleaning /www/...")
-for sub in ["/", "/js/", "/pages/"]:
-    try:
-        r = requests.get(f"{BASE}/api/filelist?storage=internal&dir=/www{sub}", timeout=5)
-        for f in r.json().get("files", []):
-            if not f.get("isDir"):
-                p = f["path"]
-                params = {"path": p, "storage": "internal"}
-                if CSRF:
-                    params["csrf"] = CSRF
-                requests.post(f"{BASE}/delete", params=params, timeout=5)
-                print(f"  DEL {p}")
-    except:
-        pass
-time.sleep(0.5)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# Create subdirectories first
-print("Creating directories...")
-for d in ["/www", "/www/js", "/www/pages"]:
-    parts = d.strip("/").split("/")
-    name = parts[-1]
-    parent = "/" + "/".join(parts[:-1]) if len(parts) > 1 else "/"
-    try:
-        params = {"name": name, "dir": parent, "storage": "internal"}
-        if CSRF:
-            params["csrf"] = CSRF
-        r = requests.post(f"{BASE}/mkdir", params=params, timeout=5)
-        print(f"  MKDIR {d} -> {r.status_code}")
-    except Exception as e:
-        print(f"  MKDIR {d} -> {e}")
-time.sleep(0.3)
+import deploy_core as dc   # noqa: E402
 
-# Upload .gz + non-compressible files
-print("Uploading...")
-for root, dirs, files in os.walk(DIST):
-    for fname in sorted(files):
-        if not fname.endswith(".gz") and not fname.endswith(".ico"):
-            continue
-        if "platform_config" in fname:
-            continue
-        fpath = os.path.join(root, fname)
-        reldir = os.path.relpath(root, DIST).replace("\\", "/")
-        upload_dir = "/www/" if reldir == "." else "/www/" + reldir + "/"
-        size = os.path.getsize(fpath)
-        print(f"  UP {upload_dir}{fname} ({size}B)", end=" ", flush=True)
-        # Send path as query param (more reliable than form data for ESPAsyncWebServer)
-        with open(fpath, "rb") as f:
-            params = {"path": upload_dir, "storage": "internal"}
-            if CSRF:
-                params["csrf"] = CSRF
-            r = requests.post(
-                f"{BASE}/upload",
-                params=params,
-                files={"file": (fname, f)},
-                timeout=30,
-            )
-            print(r.status_code)
-        time.sleep(0.2)
 
-print("All done!")
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[1].startswith("-"):
+        print(__doc__.strip())
+        return 0 if argv[1:] in (["-h"], ["--help"]) else 2
+    cfg = dc.load_cfg()
+    cfg["device_ip"] = argv[1].removeprefix("http://").rstrip("/")
+    cfg["wipe_before_upload"] = False
+    m = dc.DeployManager(cfg)
+    m.on_step_output = lambda text: print(text, end="", flush=True)
+    return 0 if m.run_steps([1, 8]) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

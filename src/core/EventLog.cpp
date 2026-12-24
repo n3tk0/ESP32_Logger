@@ -15,6 +15,8 @@
 
 const char* const EVENT_LOG_PATH        = "/error_log.txt";
 const char* const EVENT_LOG_LEGACY_PATH = "/reset_log.txt";
+const char* const CRASH_LOG_PATH        = "/crash_log.txt";
+const char* const CRASH_LOG_OLD_PATH    = "/crash_log.1.txt";
 
 /// Which filesystem the log lives on.
 ///
@@ -112,6 +114,32 @@ void eventLogPrintf(const char* fmt, ...) {
     File f = fs->open(EVENT_LOG_PATH, FILE_APPEND);
     if (!f) return;
     f.print(line);
+    f.close();
+}
+
+void crashLogAppend(const char* head, const char* text, size_t len) {
+    fs::FS* fs = logFs();
+    if (!fs || !head) return;
+    MutexGuard g(fsMutex, pdMS_TO_TICKS(2000));
+    if (fsMutex && !g.isLocked()) return;
+
+    // One older file is kept, so a run of crashes cannot fill the flash and
+    // does not push out what the first of them said straight away.
+    constexpr size_t CRASH_LOG_MAX = 6 * 1024;
+    size_t size = 0;
+    if (fs->exists(CRASH_LOG_PATH)) {
+        if (File old = fs->open(CRASH_LOG_PATH, FILE_READ)) { size = old.size(); old.close(); }
+    }
+    if (size + len > CRASH_LOG_MAX) {
+        if (fs->exists(CRASH_LOG_OLD_PATH)) fs->remove(CRASH_LOG_OLD_PATH);
+        fs->rename(CRASH_LOG_PATH, CRASH_LOG_OLD_PATH);
+    }
+    File f = fs->open(CRASH_LOG_PATH, FILE_APPEND);
+    if (!f) return;
+    f.println(head);
+    if (text && len) f.write((const uint8_t*)text, len);
+    else             f.print("(no log lines kept)");
+    f.print("\n\n");
     f.close();
 }
 

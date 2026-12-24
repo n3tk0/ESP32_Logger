@@ -166,6 +166,14 @@ The node, after the cycle's POSTs:
    `"fw_error":{"md5","attempt","reason"}` with every POST until one is
    answered; the collector marks the target `failed` with that reason.
 
+Before step 4's restart the node writes `(md5, attempt)` and the image's
+flash-mode byte (offset 2) to `/sync.json`. At boot the running sketch must be
+that image. The core rewrites the mode byte when the `.bin` was built for
+another mode than the board's; the sketch then hashes differently, so the node
+hashes it again with the original byte and, when that matches, reports the
+offered MD5 as its `fw_md5`. Anything else is `fw_error` `not_applied`, and
+that `(md5, attempt)` is not taken again, also after a restart.
+
 ## 4. ESP-NOW node (C3)
 
 ### 4.1 Frames (`src/espnow/EspNowProto.h`, new types, no version bump)
@@ -231,7 +239,7 @@ NVS namespace `nodefw`: `prev` (address of the partition it came from),
   already went back (the image did not start): record rolled-back, clear.
   Otherwise `boots++`.
 - The first ACK received → trial confirmed: clear the keys.
-- `boots > 3`, or 3 unanswered wakes in a row during the trial → set `prev`
+- `boots > 10` (a start after a crash counts 4), or 10 unanswered wakes in a row during the trial → set `prev`
   as the boot partition, record `(img, att)` as rolled back (NVS `rb_img`,
   `rb_att`), clear the trial, restart. The old firmware then answers the next
   `FW_PENDING` with `FW_DONE(ROLLED_BACK)`.

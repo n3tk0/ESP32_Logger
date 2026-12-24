@@ -430,6 +430,16 @@ static void test_skew_saturates_without_wrapping() {
     CHECK_EQ((long)(-s), 2147483647L);
 }
 
+static void test_which_clock_dates_a_frame() {
+    const uint32_t T = 1766500000u;
+    CHECK_EQ(espnowBaseEpoch(T, T - 20), T - 20);        // agrees: the node's own
+    CHECK_EQ(espnowBaseEpoch(T, T - 31), T);             // drifted: ours
+    CHECK_EQ(espnowBaseEpoch(T, T + 86400), T);
+    CHECK_EQ(espnowBaseEpoch(T, 0), T);
+    CHECK_EQ(espnowBaseEpoch(0, T), T);
+    CHECK_EQ(espnowBaseEpoch(0, 0), 0u);
+}
+
 int main() {
     RUN(test_expand_full_sample);
     RUN(test_absent_fields_produce_no_metric);
@@ -451,5 +461,6 @@ int main() {
     RUN(test_skew_needs_two_clocks);
     RUN(test_skew_sign_and_magnitude);
     RUN(test_skew_saturates_without_wrapping);
+    RUN(test_which_clock_dates_a_frame);
     return SUMMARY();
 }

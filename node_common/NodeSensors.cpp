@@ -48,6 +48,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <new>
 
 #include "NodeSensors.h"
 #include "src/nodecfg/HwPins.h"
@@ -119,6 +120,7 @@ struct EntryState {
     uint32_t      reads  = 0;
     uint32_t      empty  = 0;
     uint32_t      lastOkMs = 0;
+    uint8_t       misses = 0;       ///< due reads in a row that gave nothing
 };
 
 /// The hardware part of one entry — everything but the ds18b20 metric name.
@@ -140,6 +142,12 @@ struct Setup {
     uint8_t scl;
     HwSig   sensors[MAX_SENSORS];
 };
+
+/// An entry that gives nothing this many times in a row is brought up again. A
+/// sensor that lost power or was unplugged for a minute comes back needing its
+/// setup (a BMx280 its calibration, a 1-Wire bus its search), and "it answered
+/// at boot" used to mean it was never set up again.
+const uint8_t REBEGIN_AFTER = 3;
 
 EntryState s_entry[MAX_SENSORS];
 Setup      s_setup;
@@ -173,6 +181,7 @@ bool bh1750OneShot(const NodeConfig& cfg) {
 
 // I2C: one bus shared by every I2C entry.
 bool    s_wireUp  = false;
+bool    s_wireSuspect = false;   ///< a sensor on it stopped answering: restart the bus
 uint8_t s_wireSda = 0xFF;
 uint8_t s_wireScl = 0xFF;
 
@@ -243,6 +252,24 @@ volatile uint32_t s_debounceUs  = 0;
 int8_t            s_pulsePin    = -1;   ///< attached pin, -1 = none
 uint32_t          s_lastDrainMs = 0;
 float             s_pulseTotal  = 0.0f;
+
+/// The running rain/flow total, kept through a restart (not a power cut): a
+/// new config, a new firmware or a crash used to start the day's rain again
+/// from zero.
+struct PulseKeep {
+    uint32_t magic;
+    uint32_t pinMode;      ///< pin | mode << 8: another input's total is not this one's
+    float    total;
+    uint32_t check;
+};
+const uint32_t PULSE_KEEP_MAGIC = 0x504C5331;   // "PLS1"
+#if defined(ESP8266)
+// In 4-byte blocks of the RTC user memory: eboot has the first 32, the WiFi
+// node's crash counter (NodeBoot.cpp) 64-67.
+const uint32_t PULSE_KEEP_BLOCK = 72;
+#else
+RTC_NOINIT_ATTR PulseKeep s_pulseKeep;
+#endif
 #if !defined(ESP8266)
 portMUX_TYPE      s_pulseMux    = portMUX_INITIALIZER_UNLOCKED;
 #endif
@@ -267,6 +294,40 @@ static void IRAM_ATTR pulseIsr() {
 #if !defined(ESP8266)
     portEXIT_CRITICAL_ISR(&s_pulseMux);
 #endif
+}
+
+static uint32_t pulseKeepCheck(const PulseKeep& k) {
+    uint32_t bits;
+    memcpy(&bits, &k.total, sizeof(bits));
+    return ~(k.magic ^ (k.pinMode * 2654435761u) ^ bits);
+}
+
+static void savePulseTotal(const SensorCfg& s) {
+    PulseKeep k;
+    k.magic   = PULSE_KEEP_MAGIC;
+    k.pinMode = (uint32_t)s.pin | ((uint32_t)s.mode << 8);
+    k.total   = s_pulseTotal;
+    k.check   = pulseKeepCheck(k);
+#if defined(ESP8266)
+    ESP.rtcUserMemoryWrite(PULSE_KEEP_BLOCK, reinterpret_cast<uint32_t*>(&k), sizeof(k));
+#else
+    s_pulseKeep = k;
+#endif
+}
+
+/// The kept total of this input, or 0. After a power cut the memory holds
+/// noise, which the check refuses.
+static float loadPulseTotal(const SensorCfg& s) {
+    PulseKeep k;
+#if defined(ESP8266)
+    if (!ESP.rtcUserMemoryRead(PULSE_KEEP_BLOCK, reinterpret_cast<uint32_t*>(&k), sizeof(k)))
+        return 0.0f;
+#else
+    k = s_pulseKeep;
+#endif
+    if (k.magic != PULSE_KEEP_MAGIC || k.check != pulseKeepCheck(k)) return 0.0f;
+    if (k.pinMode != ((uint32_t)s.pin | ((uint32_t)s.mode << 8))) return 0.0f;
+    return isfinite(k.total) && k.total >= 0.0f ? k.total : 0.0f;
 }
 
 /// Take and clear the count in one critical section, so a pulse arriving
@@ -424,16 +485,44 @@ void nodeSensorsEnd() {
 // Bring-up, one entry at a time
 // ---------------------------------------------------------------------------
 
+/// A sensor cut off in the middle of a byte (the node restarted, the supply
+/// dipped) goes on holding SDA low, waiting for the clocks of the rest of it,
+/// and nothing on the bus answers until it gets them. Nine always finish it.
+static void freeI2c(uint8_t sda, uint8_t scl) {
+    pinMode(sda, INPUT_PULLUP);
+    pinMode(scl, INPUT_PULLUP);
+    delayMicroseconds(10);
+    if (digitalRead(sda) == HIGH) return;
+    for (int i = 0; i < 9 && digitalRead(sda) == LOW; i++) {
+        digitalWrite(scl, LOW);
+        pinMode(scl, OUTPUT);
+        delayMicroseconds(5);
+        pinMode(scl, INPUT_PULLUP);
+        delayMicroseconds(5);
+    }
+    // STOP: SDA rises while SCL is high.
+    digitalWrite(sda, LOW);
+    pinMode(sda, OUTPUT);
+    delayMicroseconds(5);
+    pinMode(sda, INPUT_PULLUP);
+    delayMicroseconds(5);
+    NS_LOG("[sensor] I2C bus was held low; %s\n",
+           digitalRead(sda) == HIGH ? "freed" : "still held");
+}
+
 static bool ensureWire(const NodeConfig& cfg) {
     if (pinUnusable(cfg.i2c.sda) || pinUnusable(cfg.i2c.scl)) {
         NS_LOG("[sensor] I2C on GPIO%u/GPIO%u refused: flash bus\n",
                       (unsigned)cfg.i2c.sda, (unsigned)cfg.i2c.scl);
         return false;
     }
-    if (s_wireUp && s_wireSda == cfg.i2c.sda && s_wireScl == cfg.i2c.scl) return true;
+    if (s_wireUp && !s_wireSuspect && s_wireSda == cfg.i2c.sda && s_wireScl == cfg.i2c.scl)
+        return true;
 #if !defined(ESP8266)
     if (s_wireUp) Wire.end();
 #endif
+    freeI2c(cfg.i2c.sda, cfg.i2c.scl);
+    s_wireSuspect = false;
     Wire.begin((int)cfg.i2c.sda, (int)cfg.i2c.scl);
     s_wireUp  = true;
     s_wireSda = cfg.i2c.sda;
@@ -533,8 +622,21 @@ static bool beginDs(EntryState& e, const SensorCfg& s) {
         NS_LOG("[sensor] DS18B20 on %s refused: flash bus\n", pin);
         return false;
     }
-    if (!e.ds) e.ds = new DS18B20_Mini();
+    if (!e.ds) e.ds = new (std::nothrow) DS18B20_Mini();
     if (!e.ds) return false;
+    if (e.ok) {
+        // Up, but with fewer probes than the config expects: look again, and
+        // take the new list only when it is longer. A search that went wrong
+        // must not cost the probes that answer.
+        DS18B20_Mini again;
+        if (again.begin(s.pin) && again.deviceCount() > e.found) {
+            *e.ds   = again;
+            e.found = (uint8_t)again.deviceCount();
+            NS_LOG("[sensor] DS18B20 on %s: now %u of %u\n", pin, (unsigned)e.found,
+                   (unsigned)s.count);
+        }
+        return true;
+    }
     if (!e.ds->begin(s.pin)) {
         NS_LOG("[sensor] no DS18B20 on %s (4.7k pull-up to 3V3 fitted?)\n", pin);
         e.found = 0;
@@ -689,6 +791,7 @@ static bool beginPulse(const SensorCfg& s) {
         attachInterrupt(digitalPinToInterrupt(s.pin), pulseIsr, FALLING);
         s_pulsePin    = (int8_t)s.pin;
         s_lastDrainMs = millis();
+        s_pulseTotal  = loadPulseTotal(s);
     }
     NS_LOG("[sensor] pulse input on %s (%s, %g per pulse, %lu us debounce)\n",
                   pin, nodecfg::pulseModeName(s.mode), (double)s.per_pulse,
@@ -718,7 +821,8 @@ int nodeSensorsBegin(const NodeConfig& cfg) {
         const SensorCfg& s = cfg.sensors[i];
         EntryState& e = s_entry[i];
         e.type = s.type;
-        if (e.ok) { ok++; continue; }   // answered before: nothing to retry
+        const bool fewer = s.type == SensorType::Ds18b20 && e.found < s.count;
+        if (e.ok && !fewer) { ok++; continue; }   // answered before: nothing to retry
 
         if (nodecfg::sensorIsI2c(s.type)) {
             if (!wireTried) { wireOk = ensureWire(cfg); wireTried = true; }
@@ -776,6 +880,15 @@ bool nodeSensorsReady() {
     for (uint8_t i = 0; i < s_setup.count && i < MAX_SENSORS; i++)
         if (s_entry[i].ok) return true;
     return false;
+}
+
+int nodeSensorsUp() {
+    int n = 0;
+    for (uint8_t i = 0; i < s_setup.count && i < MAX_SENSORS; i++) {
+        const EntryState& e = s_entry[i];
+        if (e.ok && !(e.type == SensorType::Ds18b20 && e.found < s_setup.sensors[i].count)) n++;
+    }
+    return n;
 }
 
 const char* nodeSensorsDescribe() { return s_describe[0] ? s_describe : "none"; }
@@ -906,6 +1019,14 @@ static uint8_t readEntry(uint8_t si, const SensorCfg& s, float altitude, bool bh
                 const uint8_t lo = (uint8_t)Wire.read();
                 v[0] = (float)(((uint16_t)hi << 8) | lo) / BH1750_DIVIDER;
             }
+            // Continuous mode is lost when the supply dips, and the register
+            // then reads 0 lx, which looks like night. Asked for again after
+            // every read: by the next one (10 s at the least) it has long
+            // measured.
+            if (!bhOnce) {
+                bh1750Cmd(e.addr, BH1750_CMD_POWER_ON);
+                bh1750Cmd(e.addr, BH1750_CMD_CONT_HRES);
+            }
             return 1;
         }
         case SensorType::Sds011:
@@ -925,6 +1046,7 @@ static uint8_t readEntry(uint8_t si, const SensorCfg& s, float altitude, bool bh
             s_lastDrainMs = nowMs;
             const float units = (float)pulses * s.per_pulse;
             s_pulseTotal += units;
+            savePulseTotal(s);
             // Rate as an average over the interval just ended, not
             // extrapolated from the gap between the last two pulses: one tip
             // near the deadline is not a downpour.
@@ -1016,8 +1138,21 @@ int nodeSensorsRead(const NodeConfig& cfg, NodeReading* out, int maxOut, uint32_
             bool any = false;
             for (uint8_t q = 0; q < nv; q++) if (isfinite(v[q])) any = true;
             EntryState& es = s_entry[si];
-            if (any) { es.reads++; es.lastOkMs = millis(); }
-            else     es.empty++;
+            if (any) { es.reads++; es.misses = 0; es.lastOkMs = millis(); }
+            else {
+                es.empty++;
+                if (es.misses < 0xFF) es.misses++;
+                // An SDS011 has its own rules (warm-up, sdsGiveUp()) and a
+                // pulse input always reads.
+                const bool bus = nodecfg::sensorIsI2c(s.type);
+                if (es.misses >= REBEGIN_AFTER && (bus || s.type == SensorType::Ds18b20)) {
+                    es.ok     = false;   // the next nodeSensorsBegin() starts it again
+                    es.misses = 0;
+                    if (bus) s_wireSuspect = true;
+                    NS_LOG("[sensor] %s gave nothing %u times in a row; starting it again\n",
+                           nodecfg::sensorTypeName(s.type), (unsigned)REBEGIN_AFTER);
+                }
+            }
         }
 
         if (live && s.type == SensorType::Sds011) {

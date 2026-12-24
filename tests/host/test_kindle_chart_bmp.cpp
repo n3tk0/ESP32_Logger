@@ -383,7 +383,40 @@ static void test_steep_line_is_unbroken() {
     CHECK_EQ(broken, 0);
 }
 
+// The limit of a firing alert: two black dashed rows where the scale puts it,
+// nothing when it is off the scale, and never a change to the scale itself.
+static int blackIn(const ChartBmpCtx& c, int y) {
+    std::vector<uint8_t> row(c.rowBytes);
+    c.renderRow(row.data(), y);
+    int n = 0;
+    for (int x = c.L; x <= c.R; x++)
+        if (((x & 1) ? (row[x / 2] & 0x0F) : (row[x / 2] >> 4)) == 0) n++;
+    return n;
+}
+static void test_alert_limit() {
+    ChartBmpCtx plain, c;
+    fillCtx(plain, true);
+    fillCtx(c, true);
+    plain.init(560, 220);
+    CHECK_EQ(plain.limitY[0], -1);
+    CHECK_EQ(plain.limitY[1], -1);
+    const float v = plain.lo + plain.span * 0.25f;
+    c.limit[0] = v;
+    c.init(560, 220);
+    CHECK(c.lo == plain.lo && c.hi == plain.hi);
+    CHECK(c.limitY[0] > c.T && c.limitY[0] < c.B);
+    CHECK(blackIn(c, c.limitY[0]) >= (c.R - c.L) / 2);
+    CHECK(blackIn(plain, c.limitY[0]) < (c.R - c.L) / 2);
+    c.limit[0] = plain.hi + 50.0f;
+    c.limit[1] = plain.lo - 50.0f;
+    c.init(560, 220);
+    CHECK_EQ(c.limitY[0], -1);
+    CHECK_EQ(c.limitY[1], -1);
+    CHECK(c.hi == plain.hi);
+}
+
 int main() {
+    RUN(test_alert_limit);
     RUN(test_steep_line_is_unbroken);
     RUN(test_second_line_on_its_own_scale);
     RUN(test_line_only);
