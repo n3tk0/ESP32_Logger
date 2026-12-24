@@ -916,6 +916,8 @@ static void handleApiRemoteStatus(AsyncWebServerRequest* req) {
         JsonObject n = nodesArr.add<JsonObject>();
         n["id"] = nodeId;
         nodeCfgPutSummary(n, false, nodeId, 0);   // docs/NODE_CONFIG.md §7
+        // No `remote` sensor drains it: it posts, and nothing is recorded.
+        if (!remoteIngest.isHeard(nodeId)) n["no_sensor"] = true;
 
         // UINT32_MAX means "never heard from", which is not an age. Sent as
         // null so the page prints a dash instead of forty-nine days.

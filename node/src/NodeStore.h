@@ -26,6 +26,7 @@
 
 #include "src/nodecfg/NodeConfig.h"
 #include "NodeSync.h"
+#include "FwOffer.h"
 
 /// Mount LittleFS (formatting it if it has never been used) and load the
 /// config into `out`:
@@ -65,6 +66,7 @@ bool storeIsComplete(const nodecfg::NodeConfig& c);
 struct SyncState {
     uint16_t           trialRev = 0;
     NodeSync::CfgError err;
+    NodeFw::Staged     fw;   ///< the image staged before the last restart (FwOffer.h)
 };
 
 bool syncLoad(SyncState& out);

@@ -13,6 +13,16 @@
 #include "../../utils/Psychrometrics.h"
 #include "../../utils/IaqBaselineStore.h"
 
+RemoteNodeSensor::~RemoteNodeSensor() { remoteIngest.unlisten(_node); }
+
+void RemoteNodeSensor::follow(const char* node) {
+    if (!node || !*node || strcmp(node, _node) == 0) return;
+    remoteIngest.unlisten(_node);
+    strncpy(_node, node, sizeof(_node) - 1);
+    _node[sizeof(_node) - 1] = '\0';
+    remoteIngest.listen(_node);
+}
+
 bool RemoteNodeSensor::init(JsonObjectConst config) {
     // NOTHING HERE TOUCHES _enabled, AND THAT IS THE FIX.
     //
@@ -35,6 +45,7 @@ bool RemoteNodeSensor::init(JsonObjectConst config) {
     // Default the node id to the sensor id: naming both after the location
     // is the expected setup, and it removes the commonest configuration
     // mistake (a node posting under a name nothing is listening for).
+    remoteIngest.unlisten(_node);      // a second init(): the first one's row
     const char* node = config["node"] | getId();
     strncpy(_node, node ? node : "", sizeof(_node) - 1);
     _node[sizeof(_node) - 1] = '\0';
@@ -60,6 +71,8 @@ bool RemoteNodeSensor::init(JsonObjectConst config) {
         Log.printf("[%s.remote] init refused: no node id\n", getId());
         return false;
     }
+
+    remoteIngest.listen(_node);
 
     // A new configuration starts the iaq baseline from a clean slate; only
     // this node's own saved one (under the heater settings node firmware

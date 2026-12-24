@@ -18,7 +18,15 @@
 #include "../managers/ConfigManager.h"      // saveConfig()
 #include "../nodecfg/UdpDiscovery.h"
 #include "../nodecfg/UdpDiscoveryHmac.h"
+#include "../managers/StorageManager.h"     // configFs()
 #include "../nodes/NodeCfgStore.h"
+#include "../nodes/NodeFwStore.h"           // a renamed node's rollout target
+#include "../pipeline/DataPipeline.h"       // fsMutex, configMutex
+#include "../sensors/RemoteIngest.h"
+#include "../sensors/SensorManager.h"
+#include "../sensors/plugins/RemoteNodeSensor.h"
+#include "../utils/JsonIO.h"
+#include "../utils/MutexGuard.h"
 
 // ============================================================================
 // Bodies
@@ -216,8 +224,78 @@ static void discoveryTick() {
     }
 }
 
+/// A renamed node's `remote` sensors listen for the new name, in the file and
+/// in the running plugin. Without this the node's readings stopped being drained
+/// until somebody thought to edit the sensor as well.
+/// False when it should be tried again.
+static bool sensorsFollow(const char* from, const char* to) {
+    fs::FS* cfs = configFs();
+    if (!cfs) return false;
+    static const char PATH[] = "/platform_config.json";
+    JsonDocument doc;
+    if (!jsonFromFileLocked(*cfs, PATH, doc, fsMutex)) return false;
+    JsonArray sensors = doc["sensors"];
+    auto nodeOf = [](JsonObjectConst s) -> const char* {
+        return strcmp(s["type"] | "", "remote") ? "" : (s["node"] | (s["id"] | ""));
+    };
+    // A sensor for the new name is already there: a second would only report
+    // every reading twice. Or an earlier try wrote the file and then could not
+    // get configMutex — so the running plugins below are seen to either way.
+    bool have = false, any = false;
+    for (JsonObjectConst s : sensors)
+        if (strcmp(nodeOf(s), to) == 0) have = true;
+    if (!have) {
+        for (JsonObject s : sensors) {
+            if (strcmp(nodeOf(s), from) != 0) continue;
+            s["node"] = to;
+            any = true;
+        }
+        if (!any) return true;
+        if (!jsonToFileAtomic(*cfs, PATH, doc.as<JsonVariantConst>(), fsMutex)) return false;
+    }
+    {
+        // SensorTask reads the plugins under this.
+        MutexGuard g(configMutex, pdMS_TO_TICKS(3000));
+        if (configMutex && !g.isLocked()) return false;
+        for (JsonObjectConst s : sensors) {
+            if (strcmp(nodeOf(s), to) != 0) continue;
+            ISensor* p = sensorManager.getById(s["id"] | "");
+            if (p && strcmp(p->getType(), "remote") == 0)
+                static_cast<RemoteNodeSensor*>(p)->follow(to);
+        }
+    }
+    Log.printf("[nodecfg] node \"%s\" is now \"%s\"; its sensor follows\n", from, to);
+    return true;
+}
+
+static void renameTick() {
+    static char     from[nodecfg::NODE_NAME_MAX + 1], to[nodecfg::NODE_NAME_MAX + 1];
+    static uint8_t  tries = 0;            // left for the rename in hand, 0 = none
+    static uint32_t nextMs = 0;
+    if (!tries) {
+        bool espnow = false;
+        if (!nodeCfgTakeRename(espnow, from, to)) return;
+        tries  = 6;
+        nextMs = millis();
+        // An ESP-NOW node's firmware target goes by its number. A WiFi node may
+        // carry the same name, and its target is not this one's to move.
+        if (!espnow) nodeFwRenamed(from, to);
+    }
+    if ((int32_t)(millis() - nextMs) < 0) return;
+    if (sensorsFollow(from, to)) {
+        remoteIngest.renameNode(from, to);
+        tries = 0;
+    } else if (--tries == 0) {
+        Log.printf("[nodecfg] could not update the sensor of \"%s\": set its node to \"%s\"\n",
+                   from, to);
+    } else {
+        nextMs = millis() + 10000;
+    }
+}
+
 void nodeCfgApiTick() {
     discoveryTick();
+    renameTick();
 
     // §4 step 4: switch by itself once no node that can follow is still
     // pending. Checked every couple of seconds, not every pass.

@@ -207,6 +207,19 @@ static inline bool espnowClockSkew(uint32_t ours, uint32_t theirs, int32_t& out)
     return true;
 }
 
+/// How far a node's clock may be from ours before its frames are dated by ours.
+static constexpr int32_t ESPNOW_CLOCK_TRUST_S = 30;
+
+/// What a frame's ages count back from. The node's own clock while it agrees
+/// with ours: a sample sent twice then carries the same date both times. Ours
+/// once it does not, since ours has NTP or an RTC behind it and the node's has
+/// an oscillator. Whichever there is when there is only one; 0 with neither.
+static inline uint32_t espnowBaseEpoch(uint32_t ours, uint32_t theirs) {
+    int32_t skew = 0;
+    if (!espnowClockSkew(ours, theirs, skew)) return ours >= 1000000000u ? ours : theirs;
+    return (skew > ESPNOW_CLOCK_TRUST_S || skew < -ESPNOW_CLOCK_TRUST_S) ? ours : theirs;
+}
+
 // ---------------------------------------------------------------------------
 // A node
 // ---------------------------------------------------------------------------

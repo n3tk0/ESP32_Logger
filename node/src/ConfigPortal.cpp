@@ -8,6 +8,7 @@
 
 #include "NodeStore.h"
 #include "NodeLog.h"
+#include "NodeBoot.h"
 #include "node_common/NodeSensors.h"
 #include "src/nodecfg/NodeConfigJson.h"
 #include "NodeCfgTables.h"
@@ -42,6 +43,13 @@ static const uint32_t kRestartDelayMs = 500;
 /// network — so every route there sits behind basic auth.
 static bool s_background = false;
 
+/// The access-point portal the node opened by itself, with nobody known to be
+/// standing at it (portalRun() with a timeout).
+static bool s_unattended = false;
+/// Latest request made BY THE PAGE. A phone that only stays associated keeps
+/// probing "/", generate_204 and the like, and must not count.
+static uint32_t s_lastUseMs = 0;
+
 /// Handlers are registered once for the life of the process.
 ///
 /// ESP8266WebServer::on() appends to a list and never deduplicates, and
@@ -58,16 +66,31 @@ void portalSetLinkStatus(const PortalLinkStatus* s) { s_link = s; }
 /// Reusing them is not elegant, but the alternative was worse in both
 /// directions: a new setting nobody would fill in, or a page on the LAN that
 /// anyone could POST to, repointing the node at their own collector and
-/// restarting it. The AP portal is not gated, because reaching it already
-/// requires the AP's own password.
-static bool authOk() {
-    if (!s_background) return true;
+/// restarting it. The AP portal opened with the FLASH button, or on a node
+/// with no config, is not gated: reaching it takes the AP's own password, and
+/// a person with their hands on the board. The one the node opens BY ITSELF
+/// during an outage is gated when the credentials are set, because its AP
+/// password is the same on every node.
+static bool authPasses() {
     const NodeConfig& c = *s_target;
-    if (c.net.basic_user[0] && c.net.basic_pass[0] &&
-        s_http.authenticate(c.net.basic_user, c.net.basic_pass))
-        return true;
+    const bool set = c.net.basic_user[0] && c.net.basic_pass[0];
+    if (!s_background && !(s_unattended && set)) return true;
+    return set && s_http.authenticate(c.net.basic_user, c.net.basic_pass);
+}
+
+static bool authOk() {
+    if (authPasses()) return true;
     s_http.requestAuthentication();
     return false;
+}
+
+/// The page itself asked for something: a portal the node opened by itself
+/// stays open.
+static void pageUsed() { s_lastUseMs = millis(); }
+
+/// NodeSync::sameOrigin() for the request in hand.
+static bool originPasses() {
+    return NodeSync::sameOrigin(s_http.header("Origin").c_str(), s_http.hostHeader().c_str());
 }
 
 bool portalButtonHeld() {
@@ -125,6 +148,7 @@ static void handlePage() {
 
 static void handleConfigGet() {
     if (!authOk()) return;
+    pageUsed();
     String out;
     {
         JsonDocument doc;
@@ -160,6 +184,11 @@ static void handleConfigPost() {
     // from a page this device served, and this is the handler that rewrites
     // the node's collector address and then restarts it.
     if (!authOk()) return;
+    pageUsed();
+    if (!originPasses()) {
+        sendError(403, "", "request from another site");
+        return;
+    }
 
     PostWork* w = new (std::nothrow) PostWork();
     if (!w) {
@@ -313,6 +342,7 @@ static void startScan() {
 
 static void handleScan() {
     if (!authOk()) return;
+    pageUsed();
 
     const int n = WiFi.scanComplete();
     if (n == WIFI_SCAN_RUNNING) {
@@ -357,6 +387,7 @@ static void handleScan() {
 
 static void handleStatus() {
     if (!authOk()) return;
+    pageUsed();
     const NodeConfig& c = *s_target;
     String out;
     {
@@ -402,6 +433,7 @@ static void putAge(JsonObject o, const char* key, uint32_t ms) {
 
 static void handleDiag() {
     if (!authOk()) return;
+    pageUsed();
     String out;
     {
         JsonDocument doc;
@@ -409,6 +441,7 @@ static void handleDiag() {
         sys["uptime_s"]   = millis() / 1000UL;
         sys["fw"]         = (const char*)s_target->fw;
         sys["reset"]      = ESP.getResetReason();
+        if (s_link && s_link->safeMode) sys["safe_mode"] = true;
         sys["heap"]       = ESP.getFreeHeap();
         sys["max_block"]  = ESP.getMaxFreeBlockSize();
         sys["frag"]       = ESP.getHeapFragmentation();
@@ -553,10 +586,7 @@ static uint32_t s_fwStagedAt = 0;
 /// handleUpdateDone(), and nothing is written in the meantime.
 static bool authOkUpload() {
     if (s_http.upload().status == UPLOAD_FILE_START) {
-        const NodeConfig& c = *s_target;
-        s_fwAuthed = !s_background ||
-                     (c.net.basic_user[0] && c.net.basic_pass[0] &&
-                      s_http.authenticate(c.net.basic_user, c.net.basic_pass));
+        s_fwAuthed = authPasses() && originPasses();
     }
     return s_fwAuthed;
 }
@@ -595,13 +625,16 @@ static void handleUpdateUpload() {
 }
 
 static void handleUpdateDone() {
-    if (!authOk()) {
+    const bool authed = authOk();   // answers 401 itself
+    if (!authed || !originPasses()) {
+        if (authed) sendError(403, "", "request from another site");
         if (s_fw) s_fw->abort();
         delete s_fw;
         s_fw = nullptr;
         s_fwSeen = s_fwOk = s_fwAuthed = false;
         return;
     }
+    pageUsed();
     int code = 200;
     const char* err = nullptr;
     String detail;
@@ -648,8 +681,15 @@ static void handleUpdateDone() {
 static void fwRestartIfDue() {
     if (s_fwStaged && millis() - s_fwStagedAt >= kFwRestartDelayMs) {
         LOGLN("[portal] restarting into the new firmware");
+        // The record of the collector's last image is about a sketch that is
+        // being replaced; kept, the next boot reports that one as not applied.
+        SyncState ss;
+        if (syncLoad(ss) && ss.fw.any()) {
+            ss.fw.clear();
+            syncSave(ss);
+        }
         delay(50);
-        ESP.restart();
+        nodeRestart();
     }
 }
 
@@ -659,6 +699,7 @@ static void fwRestartIfDue() {
 /// above for what re-registering used to cost.
 static void bindRoutes() {
     if (s_routesBound) return;
+    s_http.collectHeaders("Origin");
     s_http.on("/", HTTP_GET, handlePage);
     s_http.on("/api/config", HTTP_GET, handleConfigGet);
     s_http.on("/api/config", HTTP_POST, handleConfigPost);
@@ -674,10 +715,11 @@ static void bindRoutes() {
     s_routesBound = true;
 }
 
-bool portalRun(NodeConfig& c, uint32_t timeoutMs) {
+bool portalRun(NodeConfig& c, uint32_t timeoutMs, void (*tick)()) {
     s_target     = &c;
     s_saved      = false;
-    s_background = false;   // the AP portal: no auth gate
+    s_background = false;
+    s_unattended = (timeoutMs != 0);
 
     char ap[32];
     // The chip-id suffix keeps two nodes in one house apart on the air.
@@ -702,8 +744,8 @@ bool portalRun(NodeConfig& c, uint32_t timeoutMs) {
     bindRoutes();
     s_http.begin();
 
-    uint32_t start     = millis();
-    bool     hadClient = false;
+    const uint32_t start = millis();
+    s_lastUseMs = start;
     while (true) {
         s_dns.processNextRequest();
         s_http.handleClient();
@@ -716,35 +758,19 @@ bool portalRun(NodeConfig& c, uint32_t timeoutMs) {
             continue;
         }
 
-        // THE CLOCK STOPS WHILE SOMEBODY IS CONNECTED, and restarts when they
-        // leave. Both halves matter, and an earlier rewrite of this file kept
-        // the comment while dropping the assignments — which is worse than
-        // never having had them, because the behaviour it describes is the
-        // reason the timeout is survivable.
-        //
-        // The timeout exists so a node does not sit in AP mode forever after a
-        // 3 am router reboot nobody witnessed. A station associated to the
-        // softAP is the opposite of that: direct evidence a human is standing
-        // there, mid-configuration. Without the reset the window closes under
-        // them — joining the AP, waiting out the phone's "no internet, stay
-        // connected?" prompt and working through the steps is comfortably
-        // more than five minutes from boot, and a phone that roams off the
-        // no-internet AP for one loop iteration would take the portal with it.
-        const bool client = WiFi.softAPgetStationNum() > 0;
-        if (client) {
-            start = millis();          // hold the window open
-            hadClient = true;
-        } else if (hadClient) {
-            // They left without saving. A fresh window rather than a stale
-            // count, so a reconnect gets the whole five minutes again.
-            hadClient = false;
-            start = millis();
-        }
-
-        if (timeoutMs && !client && (millis() - start) > timeoutMs) {
-            LOGLN("[portal] timed out, retrying the saved network");
+        // THE WINDOW IS HELD BY THE PAGE BEING USED, not by a phone being
+        // associated. An associated station used to stop the clock, and a
+        // phone that had once joined this network did it by lying in the same
+        // room: the node sat in its portal for hours with the router long
+        // back. Somebody configuring the node polls /api/status and saves
+        // /api/config; a pocket does neither. The ceiling is for a tab left
+        // open.
+        const uint32_t now = millis();
+        if (timeoutMs && (now - s_lastUseMs > timeoutMs || now - start > PORTAL_MAX_MS)) {
+            LOGLN("[portal] closing; retrying the saved network");
             break;
         }
+        if (tick) tick();
         delay(5);   // feeds the softAP task; yield() alone starves it here
     }
 
@@ -754,6 +780,7 @@ bool portalRun(NodeConfig& c, uint32_t timeoutMs) {
     s_widenedForScan = false;
     WiFi.softAPdisconnect(true);
     WiFi.mode(WIFI_OFF);
+    s_unattended = false;
 
     return s_saved;
 }
@@ -799,6 +826,6 @@ void portalHandleClient() {
             delay(5);
         }
         LOGLN("[portal] settings saved via background server, restarting");
-        ESP.restart();
+        nodeRestart();
     }
 }

@@ -139,11 +139,13 @@ MODULE_CONFIG = {
 REMOTE_STATUS = {
     "nodes": [
         {"id": "greenhouse", "online": True, "age_ms": 47000,
+         "conflict": True,   # beside `cfg`, not in it (nodeCfgPutSummary)
          "metrics": [{"metric": "temperature", "value": 21.4, "unit": "°C"},
                      {"metric": "humidity", "value": 62, "unit": "%"}]},
         # Never reported: age_ms is None, which is NOT zero — same nulls
         # discipline as the ESP-NOW side's rssi/days.
-        {"id": "shed-wifi", "online": False, "age_ms": None, "metrics": []},
+        {"id": "shed-wifi", "online": False, "age_ms": None, "metrics": [],
+         "no_sensor": True},
     ],
 }
 

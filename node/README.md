@@ -340,10 +340,10 @@ pops the "sign in to network" prompt straight into the page; otherwise open
   is the one to accept.
 - **Check the window is still open.** The portal only runs without a time
   limit when the node has nothing to fall back to. If a network was compiled
-  in or previously saved, it runs for five minutes after a failed round of
-  association attempts and then goes back to retrying — see the table below.
-  The clock is paused while somebody is connected to the AP, so it will not
-  close mid-form, but it can close before you join.
+  in or previously saved, it opens after three failed cycles, for five
+  minutes, and then once an hour — see the table below. An open page keeps it
+  up; a phone that is only joined to the network does not. Hold FLASH through
+  reset to have it at once and without a limit.
 
 The page is a wizard: **Network** (SSID and passphrase; **Scan** lists what is
 on the air) → **Collector** (address, port, ingest token, Basic Auth, and what
@@ -412,7 +412,7 @@ This is the part that matters for a node on a wall:
 |---|---|
 | No usable config (no network or no collector address) | Runs until configured. There is nothing else the node could be doing. |
 | **FLASH** button held through reset | Runs until configured. The deliberate "let me in" path. |
-| Config saved but WiFi keeps failing | Runs for **5 minutes**, then closes and retries — the saved network, or the collector's next one (below). Repeats. |
+| Config saved but WiFi keeps failing | Opens after **3 failed cycles**, for **5 minutes**, then once an **hour**. In between the node retries the saved network, or the collector's next one (below). Measuring never stops. An open page holds it, for 30 minutes at the most. |
 
 That third row is the important one. A portal that stayed up whenever WiFi was
 down would turn a router reboot at 3 am into a node still parked in AP mode
@@ -421,9 +421,10 @@ was asleep. Time-boxing it means the node self-heals when the router comes
 back, while still being reachable in that window if the credentials genuinely
 changed.
 
-Each round is three association attempts of up to 20 s before the portal is
-offered — one failure is usually a transient the next attempt clears, and
-tearing the radio down to raise an AP costs a posting interval.
+A cycle is three association attempts of up to 20 s. The sensors are read on
+time during those and while the portal is open; the readings wait in the queue.
+While a network the collector sent is on trial the portal stays shut, so that
+the rollback comes sooner.
 
 A network scan widens the radio from AP to AP+STA, and the ESP8266 has one
 radio: a station that associates drags the AP onto its channel and drops the
@@ -435,6 +436,10 @@ whether or not the page came back for the results.
 The AP is WPA2, not open. It only exists while the node cannot reach its
 network, but an open AP in that window would let anyone in range repoint the
 node at their own collector. **Change `PORTAL_AP_PASS` from the default.**
+
+When the portal opened by itself and a Basic Auth user and password are set,
+the page asks for them: the AP's password is the same on every node. With the
+FLASH button it does not — that is the way in when they are forgotten.
 
 Outside the portal the node runs no server and listens on no port — **unless**
 a Basic Auth user and password are set. Then, and only then, the same page
@@ -488,10 +493,9 @@ config, so a reset between the two writes never leaves new network settings
 with no trial; a trial whose rev is not the saved config's is dropped at boot.
 
 Five cycles are counted, not timed. When what the new settings got wrong is
-the WiFi itself, each of those cycles is three association attempts and then
-the setup portal's five minutes, so the rollback lands about half an hour
-after the restart — later if somebody joins the portal, which holds it open.
-That is deliberate: the portal is how a human fixes the same mistake sooner.
+the WiFi itself, each of those cycles is three association attempts, about a
+minute, so the rollback lands some five minutes after the restart (or five
+intervals, when those are longer). The setup portal stays shut meanwhile.
 
 ## Following the collector to a new network
 
@@ -540,6 +544,9 @@ image is ended with a target MD5 no image matches, which makes `end()` fail
 before it writes the boot command that would copy the image over the sketch
 (`node/src/FwFlash.cpp` cites the core's lines).
 
+After the restart the node checks that it really runs that image; if not, it
+reports `not_applied` and does not take the same offer again.
+
 There is no rollback on this chip: it has one slot to run from. A new image
 that boots but cannot reach the collector (a build with the wrong defaults,
 say) needs a local fix — the setup page (hold FLASH through reset if it does
@@ -570,8 +577,10 @@ collector's dashboard draws one card per (sensor, metric) pair — so a
 correctly configured node that has not reported yet shows up in the sensor
 list and nowhere else. That is not a failure; it is one posting interval.
 
-Renaming a node makes it a new node to the collector: the old name's history
-stays under the old name.
+Rename a node on its own page or from the collector and the `remote` sensor's
+`node` field follows; the old name's history stays under the old name. The
+name a blank node starts with is `node-` and its chip id, so two boards
+flashed from one file do not share one.
 
 ## Altitude and pressure
 
@@ -590,8 +599,11 @@ Leave the altitude at 0 and only `pressure` is sent.
 
 | Situation | Behaviour |
 |-----------|-----------|
-| Sensor missing at boot | Retries the probe on every post cycle — a cold breakout that fails its first probe recovers without a power cycle |
-| WiFi down | Three association attempts of up to 20 s, then the setup portal for 5 minutes, then back to retrying. Those five minutes are counted only while nobody is joined to the AP — a connected station means a human is mid-configuration, and the window used to close under them. With a handover `next` network set, it is tried after two failed cycles |
+| Sensor missing at boot | Retries the probe — every cycle with none up, every fifth with some — so a cold breakout recovers without a power cycle |
+| Sensor stops answering | After 3 empty reads it is set up again; an I2C bus held low is clocked free first |
+| Three crashes in a row | Starts without the sensors, with WiFi and the page, and tries them again every hour |
+| Connected, but nothing answers | Reassociates after 15 minutes; restarts after 24 hours, or after one with the heap nearly gone |
+| WiFi down | Three association attempts of up to 20 s, each cycle; after three failed cycles, then hourly, also the setup portal for 5 minutes. Measuring goes on throughout. With a handover `next` network set, it is tried after two failed cycles |
 | Config lost or corrupt | Falls back to `/config.prev.json`, then to the compiled-in defaults; if those are incomplete, the portal comes up and waits |
 | Collector unreachable | Keeps the readings and hands them over when it comes back — see below. After three failed POSTs it looks for the collector on the LAN |
 | Collector's config refused | Keeps running the old one; reports the field and the reason once |

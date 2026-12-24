@@ -43,6 +43,19 @@ static inline bool due(uint8_t failStreak, uint16_t wakesSinceScan, uint8_t resc
     return failStreak >= fails && spaced(wakesSinceScan, rescanMinS, intervalS);
 }
 
+/// May an UNPAIRED battery node sweep for a collector on this wake? A sweep is
+/// ~1.6 s of radio, five times an ordinary wake, and a node left unpaired in a
+/// drawer did one every interval until the cell was empty. The first
+/// SWEEP_EAGER go out on every wake, for the person who is pairing it now;
+/// after that one in SWEEP_SPACING_S. The reset button starts over.
+static const uint16_t SWEEP_EAGER     = 30;
+static const uint32_t SWEEP_SPACING_S = 900;
+static inline bool sweepDue(uint16_t sweeps, uint16_t wakesSinceSweep, uint16_t intervalS) {
+    if (sweeps < SWEEP_EAGER) return true;
+    const uint32_t iv = intervalS ? intervalS : 60;
+    return (uint32_t)wakesSinceSweep * iv >= SWEEP_SPACING_S;
+}
+
 enum class Action : uint8_t {
     None,         ///< nothing to do (never returned today; kept for callers)
     MoveChannel,  ///< the stored network is on another channel: use it

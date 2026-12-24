@@ -1128,6 +1128,8 @@ function boot() {
     render();
     loadStatus();
     setInterval(function () { if ($("ov").hidden && S.steps[S.step] === "coll") loadStatus(); }, 5000);
+    // The node closes a setup network nobody uses; a page being read is use.
+    setInterval(function () { if ($("ov").hidden && !document.hidden) loadStatus(); }, 60000);
   });
 }
 

@@ -74,6 +74,7 @@ public:
         }
         _buf[(_head + _count) % CAPACITY] = e;
         _count++;
+        _pushed++;
     }
 
     /// Forget the oldest `n` — called only once the collector has said what it
@@ -96,11 +97,25 @@ public:
     /// silence — the node cannot keep them, but it can say how many it lost.
     uint32_t dropped() const { return _dropped; }
 
+    /// The number of the oldest reading held, counting every reading since
+    /// boot from 0. A reading keeps its number for as long as it is here, so
+    /// a batch sent twice (the first answer was lost) says so by itself.
+    uint32_t firstSeq() const { return _pushed - (uint32_t)_count; }
+
+    /// Index of the first reading of the newest measurement — the ones that
+    /// share the last entry's timestamp. count() when empty.
+    int newestFrom() const {
+        int i = _count;
+        while (i > 0 && at(i - 1).ms == at(_count - 1).ms) i--;
+        return i;
+    }
+
 private:
     Entry    _buf[CAPACITY] = {};
     int      _head    = 0;
     int      _count   = 0;
     uint32_t _dropped = 0;
+    uint32_t _pushed  = 0;
 };
 
 }  // namespace NodeBacklog

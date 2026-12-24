@@ -48,6 +48,8 @@ public:
     void abort();
 
     bool active() const { return _active; }
+    /// The flash-mode byte of the header as it arrived (NodeFw::Staged).
+    uint8_t modeByte() const { return _mode; }
     uint32_t written() const { return _written; }
     const char* version() const { return _scan.ver; }
 
@@ -69,6 +71,7 @@ private:
     const char* _err     = nullptr;
     char        _detail[40] = "";
     uint32_t    _written = 0;
+    uint8_t     _mode    = 0;
     bool        _exact   = false;
     bool        _active  = false;
     bool        _headSeen = false;

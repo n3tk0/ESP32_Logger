@@ -67,6 +67,11 @@
 #  define PORTAL_TIMEOUT_MS 300000UL   // 5 minutes
 #endif
 
+// The longest the page can hold open a portal the node opened by itself.
+#ifndef PORTAL_MAX_MS
+#  define PORTAL_MAX_MS 1800000UL   // 30 minutes
+#endif
+
 /// What /api/status says about the collector. Owned by main.cpp, which
 /// updates it after every POST; the portal only reads it.
 struct PortalLinkStatus {
@@ -87,6 +92,7 @@ struct PortalLinkStatus {
     uint32_t wifiConnects = 0;    ///< successful (re)connections
     uint32_t wifiFails    = 0;    ///< cycles that could not connect
     uint32_t wifiUpMs     = 0;    ///< millis() of the latest connection
+    bool     safeMode     = false; ///< started without sensors after repeated crashes
 };
 
 void portalSetLinkStatus(const PortalLinkStatus* s);
@@ -97,13 +103,18 @@ bool portalButtonHeld();
 
 /// Brings up the AP and serves the page.
 ///
-/// `timeoutMs` of 0 means run until the user saves (used when there is no
-/// usable config). Otherwise the portal closes after that long without a
-/// station associated and returns, so the caller can retry the network.
+/// `timeoutMs` of 0 means run until the user saves (there is no usable config,
+/// or FLASH was held). Otherwise the node opened it by itself: it closes after
+/// that long without a request from the page — a phone that merely remembers
+/// the network does not hold it — and after PORTAL_MAX_MS whatever happens. It
+/// then also asks for the node's user and password, when they are set: nobody
+/// has shown they are standing at the node.
+///
+/// `tick` is called all the while, so that measuring goes on.
 ///
 /// Returns true if settings were saved — the caller should restart. Returns
 /// false on timeout, with `c` unmodified.
-bool portalRun(nodecfg::NodeConfig& c, uint32_t timeoutMs);
+bool portalRun(nodecfg::NodeConfig& c, uint32_t timeoutMs, void (*tick)() = nullptr);
 
 /// Serve the page on the STA interface — the home LAN — for as long as the
 /// node is up, so it can be reconfigured without walking to it.

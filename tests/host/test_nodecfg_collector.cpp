@@ -660,6 +660,29 @@ static void test_data2_named() {
     CHECK(battV == -1.0f);                     // never reached: left alone
 }
 
+static void test_which_board_holds_a_name() {
+    const uint32_t MIN = 60000;
+    DevTrack t{};
+    CHECK(t.seen(1, 5000));
+    CHECK(!t.seen(1, 10000));
+    CHECK(!t.seen(0, 11000));                            // older firmware does not say
+    CHECK(t.renamedBoard(1, 12000));
+    CHECK(!t.renamedBoard(2, 12000));
+    CHECK(!t.seen(2, 20000));                            // a second board
+    CHECK_EQ(t.dev, 1u);
+    CHECK(t.conflict(20000));
+    CHECK(!t.renamedBoard(1, 21000));
+    CHECK(!t.conflict(20000 + 11 * MIN));
+    CHECK(t.seen(2, 20 * MIN));                          // the first one has gone: a new board
+    CHECK_EQ(t.dev, 2u);
+
+    // After a restart of the collector the other one happens to come first.
+    DevTrack r{1, 0, 0};
+    CHECK(!r.seen(2, 3000));
+    CHECK(!r.seen(1, 9000));
+    CHECK(r.conflict(9000));
+}
+
 int main() {
     RUN(test_status_names_round_trip);
     RUN(test_next_rev_skips_zero);
@@ -688,5 +711,6 @@ int main() {
     RUN(test_key_from_file_name);
     RUN(test_probe_map_names_like_the_full_config);
     RUN(test_data2_named);
+    RUN(test_which_board_holds_a_name);
     return SUMMARY();
 }

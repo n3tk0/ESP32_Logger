@@ -181,6 +181,26 @@ static void test_the_verdict_on_a_whole_image() {
     CHECK(!imageIsOurs(true, true, s));                 // two that disagree
 }
 
+static void test_a_staged_image_is_judged_at_the_next_start() {
+    const char* sent    = "0123456789abcdef0123456789abcdef";
+    const char* patched = "ffffffffffffffffffffffffffffffff";
+    Staged s;
+    CHECK(judgeStaged(s, sent, "") == StagedVerdict::Nothing);
+    s.set(sent, 4, 2);
+    CHECK(judgeStaged(s, sent, "") == StagedVerdict::Running);
+    // The core changed the flash-mode byte: same image, another hash.
+    CHECK(judgeStaged(s, patched, sent) == StagedVerdict::Patched);
+    CHECK(judgeStaged(s, patched, patched) == StagedVerdict::Lost);
+    CHECK(judgeStaged(s, patched, "") == StagedVerdict::Lost);
+
+    // Lost: refused for this attempt, also when the collector knows already.
+    Report rep;
+    rep.recall(s.md5, s.attempt, "not_applied");
+    CHECK(!rep.pending());
+    CHECK(rep.failed(sent, 4));
+    CHECK(!rep.failed(sent, 5));
+}
+
 int main() {
     RUN(test_md5_text);
     RUN(test_what_to_do_with_an_offer);
@@ -188,5 +208,6 @@ int main() {
     RUN(test_fw_error_is_held_until_a_post_carrying_it_is_answered);
     RUN(test_the_token_never_reads_as_nothing);
     RUN(test_the_verdict_on_a_whole_image);
+    RUN(test_a_staged_image_is_judged_at_the_next_start);
     return SUMMARY();
 }
