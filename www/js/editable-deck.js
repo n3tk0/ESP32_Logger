@@ -107,11 +107,19 @@
     // cramped. Stack every card full-width instead (mirrors the CSS grids'
     // single-column phone breakpoint).
     var forceFull = width < 560;
+    // A single-number tile (span 3) needs only half of that, so those go two
+    // to a row instead of filling the first screen one by one.
+    function spanOf(slot) {
+      var span = Math.max(1, Math.min(COLUMNS, +slot.dataset.span || 4));
+      if (!forceFull) return span;
+      var tile = slot.firstElementChild;
+      return span <= 3 && width >= 300 && tile && tile.classList.contains("kpi") ? COLUMNS / 2 : COLUMNS;
+    }
 
     // First pass: set widths and clear explicit heights so natural height is
     // measured (a fixed-height card gets its own height straight away).
     slots.forEach(function (slot) {
-      var span = forceFull ? COLUMNS : Math.max(1, Math.min(COLUMNS, +slot.dataset.span || 4));
+      var span = spanOf(slot);
       slot.style.width = (span * colW + (span - 1) * GAP) + "px";
       slot.style.height = HEIGHTS[slot.dataset.h] ? HEIGHTS[slot.dataset.h] + "px" : "";
     });
@@ -125,7 +133,7 @@
     var currentCol = 0;
 
     slots.forEach(function (slot) {
-      var span = forceFull ? COLUMNS : Math.max(1, Math.min(COLUMNS, +slot.dataset.span || 4));
+      var span = spanOf(slot);
 
       // Wrap to next row if this card exceeds remaining columns
       if (currentCol > 0 && currentCol + span > COLUMNS) {

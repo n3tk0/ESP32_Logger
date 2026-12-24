@@ -35,6 +35,14 @@
 - [Fixed] Restart: the page waits for the device to come back and then reloads, and says so when it does not, instead of reloading after a fixed time.
 - [Fixed] Overview: Air quality on Auto and the dashboard widgets prefer sensors that are reporting, and the header counts the ones that are not.
 - [Fixed] Colour and density chosen in the top bar and on the Theme page are one setting now and survive a reload; an empty log file no longer reloads in a loop; a page that fails to load says so.
+- [Changed] Alerts: the history shows the rule's name and the value with its unit, a rule reads as a sentence ("outside · PM2.5 > 25 µg/m³ · for 60 s"), and the editor's fields no longer run past the window.
+- [Changed] On a phone: rule rows, the WiFi Test button and the file buttons are no longer cut off, number tiles go two to a row, and file buttons show without hovering.
+- [Changed] Overview: "Auto" on a card names the sensor it took, and the Environment card draws its lines under the numbers.
+- [Fixed] Files page: the "Modified" column, empty until now, shows when each file was last written.
+- [Changed] First-run page: follows the light or dark theme and the browser's language, and offers the Continuous mode first. The web UI opens in the browser's language until one is picked.
+- [Changed] Add sensor: the wizard works from the keyboard (Tab, Enter, Escape), and every sensor type has an icon.
+- [Changed] Badges and sidebar chips are easier to read in the light theme; the Bulgarian texts use one word for refresh ("Опресни") and one for a node ("нод").
+- [Changed] Node setup page: the steps have names, and the end of a network scan no longer interrupts typing.
 
 ## v5.0.0 - Kindle Display, remote nodes and firmware optimisation
 - [Added] Kindle e-ink display: the Collector serves a dashboard to a jailbroken Kindle (KUAL extension), rendered either as a browser page or natively on the panel through FBInk with the same design.

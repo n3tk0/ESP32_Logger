@@ -137,8 +137,9 @@ var I18n = (function () {
   }
 
   (function initLang() {
-    var pref = "en";
-    try { pref = localStorage.getItem("uiLang") || "en"; } catch (e) {}
+    // Until a language is picked here, the browser's own.
+    var pref = /^bg\b/i.test(navigator.language || "") ? "bg" : "en";
+    try { pref = localStorage.getItem("uiLang") || pref; } catch (e) {}
     LANG = pref === "bg" ? "bg" : "en";
   })();
 

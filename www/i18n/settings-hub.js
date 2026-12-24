@@ -72,7 +72,7 @@ I18n.register("settingsHub", {
     platformSub: "Режим · пинове · сензори · модули",
     netime: "Мрежа и време",
     netimeSub: "WiFi · AP · hostname · NTP · часова зона",
-    export: "Export",
+    export: "Експорт",
     exportSub: "MQTT · HTTP · openSenseMap · webhook",
     nodes: "Нодове",
     nodesSub: "Сдвояване · батерия · доклади · радио броячи",

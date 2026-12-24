@@ -98,6 +98,7 @@ private:
         uint32_t ts       = 0;
         char     rule_id[24] = {};
         float    value    = 0.0f;
+        bool     changed  = false;   // the rule has watched another metric since
     };
 
     // ---- State --------------------------------------------------------------
