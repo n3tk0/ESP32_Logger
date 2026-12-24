@@ -79,3 +79,6 @@ kindle/kual.log
 # — before the first fetch answers. /tmp is a ramdisk; this is one device's
 # weather, not the project's.
 kindle/last.txt
+
+# The reader's battery over time, written by batt_log() in update_dash.sh.
+kindle/charge.csv

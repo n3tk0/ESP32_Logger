@@ -185,12 +185,26 @@ cat > "$BIN/killall" <<'EOF'
 printf 'killall %s\n' "$*" >> "$SYS_LOG"
 exit 0
 EOF
+# The battery gauge. -c and -s are the percentage, -l the current: a script that
+# takes -c for the current logs 62 mA and is wrong in a way nothing shows.
+cat > "$BIN/gasgauge-info" <<'EOF'
+#!/bin/sh
+[ -n "${GAUGE_GONE:-}" ] && exit 127
+case "$1" in
+    -c|-s) echo "62%" ;;
+    -l) echo "${FAKE_MA:--82 mA}" ;;
+    -v) echo "${FAKE_MV:-3921 mV}" ;;
+esac
+EOF
 chmod +x "$BIN"/*
 PATH="$BIN:$PATH"
 export PATH
 
 FBINK_LOG="$WORK/fbink.log"
 export FBINK_LOG
+# Not the checkout's own kindle/charge.csv, whatever runs the main loop below.
+DASH_CHARGE_LOG="$WORK/charge.csv"
+export DASH_CHARGE_LOG
 : > "$FBINK_LOG"
 
 LIPC_LOG="$WORK/lipc.log"
@@ -3489,6 +3503,62 @@ check "$?" "the cache is saved from a payload this run fetched, not rewritten fr
   exit 0 )
 check "$?" "a cache from another day carries the day, not just the time"
 
+# ── The battery over time ────────────────────────────────────────────────────
+( CHARGE_LOG="$WORK/c1.csv"; CHARGE_LAST=0; BATT_LOG_EVERY=15; POWER=wifi
+  export FAKE_BATT=83 FAKE_CHARGING=1
+  CLK=1766600000
+  epoch_now() { EPOCH=$CLK; }
+  batt_log
+  [ "$(sed -n 1p "$CHARGE_LOG")" = "time,percent,current_ma,voltage_mv,charging,power" ] || exit 1
+  sed -n 2p "$CHARGE_LOG" | grep -qE '^[0-9-]{10} [0-9:]{5},83,-82,3921,1,wifi$' ||
+      { sed -n 2p "$CHARGE_LOG" >&2; exit 2; }
+  # Fourteen minutes is not fifteen; a tick a second early still is.
+  CLK=$(( 1766600000 + 14 * 60 )); batt_log
+  [ "$(wc -l < "$CHARGE_LOG" | tr -dc 0-9)" = 2 ] || exit 3
+  CLK=$(( (1766600000 / 60 + 15) * 60 )); batt_log
+  [ "$(wc -l < "$CHARGE_LOG" | tr -dc 0-9)" = 3 ] || exit 4
+  # The clock set back a day does not stop the record for a day.
+  CLK=$(( CLK - 86400 )); batt_log
+  [ "$(wc -l < "$CHARGE_LOG" | tr -dc 0-9)" = 4 ] || exit 5
+  # Off is off.
+  BATT_LOG_EVERY=0 CHARGE_LAST=0; batt_log
+  [ "$(wc -l < "$CHARGE_LOG" | tr -dc 0-9)" = 4 ] || exit 6
+  exit 0 )
+check "$?" "charge.csv gets the battery's percent, current and voltage every 15 minutes"
+
+( BATT_SYS="$WORK/sys/*_battery/*_battery0"
+  mkdir -p "$WORK/sys/wario_battery/wario_battery0"
+  echo 145 > "$WORK/sys/wario_battery/wario_battery0/battery_current"
+  echo 4010 > "$WORK/sys/wario_battery/wario_battery0/battery_voltage"
+  export FAKE_MA="Load: -7 mA"; batt_gauge
+  [ "$BATT_MA" = "-7" ] || exit 1
+  export GAUGE_GONE=1; batt_gauge
+  [ "$BATT_MA,$BATT_MV" = "145,4010" ] || exit 2
+  BATT_SYS="$WORK/nowhere/*"; batt_gauge
+  [ "$BATT_MA,$BATT_MV" = "," ] || exit 3
+  exit 0 )
+check "$?" "  with or without gasgauge-info, and empty where nothing answers"
+
+( CHARGE_LOG="$WORK/c2.csv"; CHARGE_LOG_MAX=1000; BATT_LOG_EVERY=1
+  CLK=1766600000
+  epoch_now() { EPOCH=$CLK; }
+  i=0; while [ $i -lt 40 ]; do CLK=$((CLK + 60)); batt_log; i=$((i + 1)); done
+  [ "$(wc -c < "$CHARGE_LOG" | tr -dc 0-9)" -le 1000 ] || exit 1
+  [ "$(grep -c '^time,' "$CHARGE_LOG")" = 1 ] || exit 2
+  [ "$(sed 1d "$CHARGE_LOG" | grep -cvE '^[0-9-]{10} [0-9:]{5},.*,awake$')" = 0 ] || exit 3
+  [ ! -f "$CHARGE_LOG.trim" ] || exit 4
+  # A trim that cannot finish leaves the record whole and no piece beside it.
+  n=$(wc -l < "$CHARGE_LOG" | tr -dc 0-9)
+  ( mv() { return 1; }; CHARGE_LOG_MAX=100; CLK=$((CLK + 60)); batt_log )
+  [ "$(wc -l < "$CHARGE_LOG" | tr -dc 0-9)" = $((n + 1)) ] || exit 7
+  [ ! -f "$CHARGE_LOG.trim" ] || exit 8
+  # The volume gone — the cable is in a computer: silent, and the loop goes on.
+  CHARGE_LOG="$WORK/not-mounted/c.csv" CHARGE_LAST=0
+  err=$(batt_log 2>&1) || exit 5
+  [ -z "$err" ] || { echo "$err" >&2; exit 6; }
+  exit 0 )
+check "$?" "  and stays small, whole rows under one header, and quiet with no volume"
+
 # ── The footer says what the panel knows about itself ────────────────────────
 # The battery badge on this page belongs to the outdoor NODE. The reader's own
 # battery — the one that decides whether the panel is on the wall next week —
@@ -4616,7 +4686,7 @@ check "$?" "quiet hours are set as one named choice, and a bad hour is refused"
 # extension so far has been an installation one, and every one of them was
 # diagnosed by plugging the reader into a computer and reading a log.
 ( out=$(run_settings diag)
-  for w in fbink collector touch power refresh; do
+  for w in fbink collector touch power refresh "current    -82 mA  3921 mV"; do
       printf '%s' "$out" | grep -q "$w" || { echo "no $w" >&2; exit 1; }
   done
   exit 0 )

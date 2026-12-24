@@ -298,6 +298,7 @@ cmd_diag() {
     fb=$(command -v fbink 2>/dev/null); [ -n "$fb" ] || fb="NOT FOUND"
     dev=$(touch_find 2>/dev/null); [ -n "$dev" ] || dev="none found"
     wifi=$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null); [ -n "$wifi" ] || wifi="unknown"
+    batt_gauge
     batt_read; [ -n "$BATT" ] && BATT="$BATT%" || BATT="unknown"
     # Which RTC can actually hold a wake alarm — the question POWER=suspend
     # turns on, and the one nothing could answer from the device before.
@@ -315,6 +316,7 @@ cmd_diag() {
         printf 'panel      %sx%s\n' "${RES_W:-600}" "${RES_H:-800}"
         printf 'fbink      %s\n' "$fb"
         printf 'this Kindle %s  batt %s\n' "$ip" "$BATT"
+        printf 'current    %s mA  %s mV\n' "${BATT_MA:-?}" "${BATT_MV:-?}"
         printf 'wifi       %s\n' "$wifi"
         printf 'collector  %s\n' "$(host_url)"
         h=${HOST#http://}; h=${h#https://}; h=${h%%/*}

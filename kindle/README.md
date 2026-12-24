@@ -208,6 +208,7 @@ settings screen you were just looking at gives way to the page again by itself.
 | `QUIET_FROM`, `QUIET_TO` | `0`, `0` | Hours between which nothing flashes. Equal = off |
 | `QUIET_EVERY` | `15` | Minutes between clock updates during those hours |
 | `STATUS` | `1` | Draw this Kindle's battery and power mode at the end of the footer: `80% · radio off`, `80% · charging`, and on a black plate below 20 % |
+| `BATT_LOG_EVERY` | `15` | Minutes between rows in `charge.csv`, this Kindle's battery over time; `0` = off. See *[Is the charger enough?](#is-the-charger-enough)* |
 | `AUTO_FIND` | `1` | Look for the collector once if the very first fetch fails |
 | `LAYOUT` | `auto` | The page's shape: `auto` follows the collector, `normal` keeps the forecast band, `standalone` drops it and enlarges the readings |
 | `ROTATE` | `auto` | Which way up, in degrees clockwise: `auto` follows the collector's Rotation setting; `0` upright (USB at the bottom), `90` on its side with the USB port on the right, `180` upside down, `270` on its side with the port on the left. `90` and `270` draw the landscape page |
@@ -260,6 +261,36 @@ menu when somebody is.
 the clock to `QUIET_EVERY`, which with a real suspend turns the night into one
 long sleep instead of sixty short ones. Leaving them spends one full flashing
 refresh, which is where the night's ghosting goes.
+
+### Is the charger enough?
+
+Every `BATT_LOG_EVERY` minutes (15) the dashboard adds a row to `charge.csv`,
+beside `dash.conf`:
+
+```
+time,percent,current_ma,voltage_mv,charging,power
+2026-12-25 09:15,83,-41,3921,0,wifi
+```
+
+`current_ma` is the battery's own current: plus is charging, minus is draining.
+It is read between updates, so the peaks of a fetch or a refresh are not in it;
+`percent` over a day or two is what decides. At 100 % the charger stops and the
+current is near zero, so start a test at 70–90 %. The file holds over a month
+and then drops its older half. *Settings → Info* shows the current and voltage
+now; from a shell they are `gasgauge-info -l` and `gasgauge-info -v`
+(`-c` and `-s` are both the percentage).
+
+**Getting the file.** Over USB, connect the Kindle to a computer and copy
+`extensions/esp32dash/charge.csv` from its drive. Over WiFi, with SSH installed:
+
+```bash
+scp -O root@kindle-ip:/mnt/us/extensions/esp32dash/charge.csv .
+```
+
+`-O` is for the newer `scp` that asks for SFTP, which a Kindle usually lacks;
+leave it out if yours does not know it. SSH answers only while the radio is on:
+with `POWER=wifi` or `suspend`, switch to *normal* first (Settings → Battery),
+wait a minute, and switch back afterwards.
 
 ### The standalone page
 
