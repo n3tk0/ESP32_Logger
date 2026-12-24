@@ -339,7 +339,7 @@ payload_key_ok() {
         # where the image's plot area is inside the image. CH_Z* are the
         # second line's values down the right, when it has a scale of its own.
         CH_Y[0-9]|CH_Y[0-9]W|CH_Z[0-9]|CH_Z[0-9]W|CH_H[0-9]|CH_H[0-9]W) return 0 ;;
-        CH_L|CH_R|CH_T|CH_B|CH_NOTE) return 0 ;;
+        CH_L|CH_R|CH_T|CH_B|CH_NOTE|CH_ALERT|CH_ALERTW|ALERTS) return 0 ;;
         # A newer copy of these scripts, on offer from the collector — see
         # pkg_check(). Each one is checked again where it is used.
         PKG_VER|PKG_MD5|PKG_SIZE) return 0 ;;
@@ -3170,6 +3170,7 @@ zones_forget() {
     # And the offer: a collector that stops offering a package stops sending
     # the keys, and load_kv only ever assigns.
     unset PKG_VER PKG_MD5 PKG_SIZE 2>/dev/null
+    unset ALERTS CH_ALERT CH_ALERTW 2>/dev/null
     return 0
 }
 
@@ -4977,6 +4978,17 @@ draw_chart_axis() {
     done
 }
 
+# An alert firing on what the chart draws, white on black at the right end of
+# its heading's line. Not from before an outage: it may be long over.
+draw_chart_alert() {
+    [ -n "${CH_ALERT:-}" ] && ! data_stale || return 0
+    # By the collector's estimate and the fifth the bold faces are over it.
+    local w=$(( LAB_SZ * ${CH_ALERTW:-0} * 120 / 100000 + LAB_SZ ))
+    local x=$(( GR_X + GR_W - w ))
+    fill_rect "$x" "$(( LAB_CHART_Y - LAB_SZ / 5 ))" "$w" "$(( LAB_SZ * 7 / 5 ))" BLACK
+    draw_text_bold_inv "$(( x + LAB_SZ / 2 ))" "$LAB_CHART_Y" "$LAB_SZ" "$CH_ALERT"
+}
+
 draw_chart_body() {
     # SWITCHED OFF MEANS OFF HERE TOO. The reader can turn the chart off in
     # Settings → Kindle; the page then draws neither the section nor the rule
@@ -4986,6 +4998,7 @@ draw_chart_body() {
 
     draw_hline "$RULE2_X" "$RULE2_Y" "$RULE2_W" "GRAYA"
     draw_text_reg "$LAB_CHART_X" "$LAB_CHART_Y" "$LAB_SZ" "GRAY7" "$LBL_LAST24"
+    draw_chart_alert
 
     # NOTHING RECORDED YET IS NOT THE SAME AS NOTHING HAPPENING, so an empty
     # record is drawn as the chart it will become — the grid and the hour axis,
@@ -5572,6 +5585,7 @@ off_line() {
 redraw_all() {
     # $1=HH:MM  $2=0 for a full redraw that does not flash
     FACE_CHANGED=0
+    ALERTS_WAS="${ALERTS:-}"
     day_local
     clear_screen
     draw_readings
@@ -5590,6 +5604,8 @@ redraw_all() {
 # and up to twice more in case the collector's clock is a little behind.
 DAY_WAS=""
 DAY_TRIES=0
+#: The alerts the page on screen shows, as the collector lists them (ALERTS).
+ALERTS_WAS=""
 day_tiers() {
     # Adds to TIERS. A whole-page tier does it all already.
     local d
@@ -6209,6 +6225,15 @@ while true; do
     if [ "${OFFLINE_SHOWN:-0}" = "1" ] && ! data_stale; then
         fetch_graph
         FACE_CHANGED=1
+    fi
+    # An alert began or ended: its place turned black or back, its line is in
+    # other pens and the chart has a rule across it, so all of it now and not
+    # at the chart's own turn. Without the black flash — a reading that hangs
+    # about its limit would be doing that every few minutes.
+    if [ "${ALERTS:-}" != "$ALERTS_WAS" ]; then
+        fetch_graph
+        redraw_all "$NOW_TIME" 0
+        continue
     fi
     # A new face from the collector: every zone at once, see load_data().
     if [ "${FACE_CHANGED:-0}" = "1" ]; then

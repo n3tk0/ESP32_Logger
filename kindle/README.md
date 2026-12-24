@@ -333,6 +333,11 @@ is tried again four seconds later before it counts.
 stands after its caption; from three hours a dash replaces the number. Its place
 stays, so the page does not rearrange itself around a flat battery.
 
+**An alert on the Alerts page shows here as well**, when its reading or its chart
+is on the page: the place turns white on black with the limit in its caption, and
+the chart gets a dashed line at the limit. It appears with the next data update,
+so up to `DATA_EVERY` minutes after it fires.
+
 **And after a reboot there is still a page.** The last payload is kept beside
 `dash.conf` as `last.txt` — written once an hour, not once a fetch, and only
 when something was actually fetched since the dashboard started — so a reader

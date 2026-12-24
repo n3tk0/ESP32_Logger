@@ -61,6 +61,14 @@ inline void kdTrimNegZero(char* s) {
     memmove(s, s + 1, strlen(s));
 }
 
+/// What a firing alert says after a caption: "> 25", the rule's own limit.
+/// Signs and not words: they are the same in both languages, and short enough
+/// for a cell. "≥" is not in every face the reader has.
+inline void kdAlertText(char* out, size_t n, const char* op, float limit) {
+    const double v = (double)limit;
+    snprintf(out, n, (v >= 1000.0 || v <= -1000.0) ? "%c %.0f" : "%c %.4g", *op, v);
+}
+
 // ---------------------------------------------------------------------------
 // The copies
 // ---------------------------------------------------------------------------

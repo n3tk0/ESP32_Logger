@@ -98,6 +98,16 @@ static void test_corrected_humidity_is_preferred() {
     CHECK(!kdLastOffer(a, slot("bme", "humidity_amb"), "bme", "humidity", "%", 1, NOW));
 }
 
+static void test_alert_words() {
+    char b[12];
+    kdAlertText(b, sizeof(b), ">", 25.0f);      CHECK_STREQ(b, "> 25");
+    kdAlertText(b, sizeof(b), "<=", -2.5f);     CHECK_STREQ(b, "< -2.5");
+    kdAlertText(b, sizeof(b), "==", 0.0f);      CHECK_STREQ(b, "= 0");
+    kdAlertText(b, sizeof(b), ">", 1013.25f);   CHECK_STREQ(b, "> 1013");
+    kdAlertText(b, sizeof(b), "<", 29.92f);     CHECK_STREQ(b, "< 29.92");
+    kdAlertText(b, sizeof(b), ">", 100000.0f);  CHECK_STREQ(b, "> 100000");
+}
+
 static void test_caption_fit() {
     char b[48];
     strcpy(b, "PRESSURE");
@@ -128,6 +138,7 @@ int main() {
     RUN(test_no_negative_zero);
     RUN(test_the_last_reading_of_a_place);
     RUN(test_corrected_humidity_is_preferred);
+    RUN(test_alert_words);
     RUN(test_caption_fit);
     return SUMMARY();
 }

@@ -391,6 +391,17 @@ interval used to be off the page more than half the time. From
 answers 503 until the stored places have been read, so that an editor opened
 too early cannot save the built-in ones over them.
 
+**An alert that is firing is on the page too**, wherever the reading it is about
+is. Its place turns white on black and its caption says the rule's limit
+(`PM2.5 > 25`); the headline and the value beside it, which have no caption, say
+it in the group's heading. When it is what the chart draws, a black plate stands
+by the chart's heading and a dashed rule crosses the plot at the limit, if that is
+on the scale. Snoozed and switched-off rules say nothing, nor does a rule whose
+sensor has gone quiet (`AlertEngine::firingRule()`, `kdAlertFor()`). There is
+nothing to set: the rules are the ones on the Alerts page. The panel learns of an
+alert with its next data fetch (`DATA_EVERY`, 5 min) and then redraws the whole
+page once (`ALERTS`).
+
 **An empty place is skipped and the ones after it close up.** That is the BMP280
 case and the reason any of this exists: no humidity reading, no humidity in the
 grid, no hole where one used to be. It is also how "three indoor fields, or two"

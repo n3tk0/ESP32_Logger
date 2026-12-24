@@ -3272,6 +3272,26 @@ check "$?" "an outage from another day says the day, and one of unknown age says
   exit 0 )
 check "$?" "and the page is drawn whole when the collector answers again"
 
+# ── An alert that is firing ─────────────────────────────────────────────────
+( printf 'ALERTS="НАВЪН > 30 hero> 30"\nCH_ALERT="НАВЪН > 30"\nCH_ALERTW=5000\n' > "$DASH_TMP/al.txt"
+  load_kv "$DASH_TMP/al.txt" PAYLOAD
+  [ "$ALERTS" = "НАВЪН > 30 hero> 30" ] || exit 1
+  EVER_FRESH=1 DATA_FRESH=1 FAILS=0
+  reset_log; redraw_all "12:35" 0
+  grep -q -- "-h	.*--	НАВЪН > 30" "$FBINK_LOG" || exit 2
+  [ "$ALERTS_WAS" = "$ALERTS" ] || exit 3
+  # From before an outage it says nothing of now.
+  DATA_FRESH=0 FAILS=3 LAST_OK="09:12"; reset_log; redraw_all "12:36" 0
+  grep -q -- "--	НАВЪН > 30" "$FBINK_LOG" && exit 4
+  # And a payload without it takes it away.
+  zones_forget; [ -z "${ALERTS:-}${CH_ALERT:-}" ] || exit 5
+  exit 0 )
+check "$?" "an alert on what the chart draws stands on a black plate by its heading"
+( body=$(sed -n '/^while true; do/,/^done$/p' "$KDIR/update_dash.sh")
+  printf '%s' "$body" | grep -q '"${ALERTS:-}" != "$ALERTS_WAS"' || exit 1
+  exit 0 )
+check "$?" "  and the page is drawn whole when one begins or ends"
+
 # ── The date without the collector ───────────────────────────────────────────
 day_at() {
     # $1="dd mm yyyy u" -> a date(1) that says so
