@@ -3980,7 +3980,8 @@ batt_log() {
         { head -1 "$CHARGE_LOG"
           tail -c "$(( CHARGE_LOG_MAX / 2 ))" "$CHARGE_LOG" | sed 1d
         } > "$CHARGE_LOG.trim" 2>/dev/null &&
-            mv "$CHARGE_LOG.trim" "$CHARGE_LOG" 2>/dev/null
+            mv "$CHARGE_LOG.trim" "$CHARGE_LOG" 2>/dev/null ||
+            rm -f "$CHARGE_LOG.trim" 2>/dev/null
     fi
     return 0
 }

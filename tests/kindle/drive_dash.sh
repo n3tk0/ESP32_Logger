@@ -3514,6 +3514,11 @@ check "$?" "  with or without gasgauge-info, and empty where nothing answers"
   [ "$(grep -c '^time,' "$CHARGE_LOG")" = 1 ] || exit 2
   [ "$(sed 1d "$CHARGE_LOG" | grep -cvE '^[0-9-]{10} [0-9:]{5},.*,awake$')" = 0 ] || exit 3
   [ ! -f "$CHARGE_LOG.trim" ] || exit 4
+  # A trim that cannot finish leaves the record whole and no piece beside it.
+  n=$(wc -l < "$CHARGE_LOG" | tr -dc 0-9)
+  ( mv() { return 1; }; CHARGE_LOG_MAX=100; CLK=$((CLK + 60)); batt_log )
+  [ "$(wc -l < "$CHARGE_LOG" | tr -dc 0-9)" = $((n + 1)) ] || exit 7
+  [ ! -f "$CHARGE_LOG.trim" ] || exit 8
   # The volume gone — the cable is in a computer: silent, and the loop goes on.
   CHARGE_LOG="$WORK/not-mounted/c.csv" CHARGE_LAST=0
   err=$(batt_log 2>&1) || exit 5
