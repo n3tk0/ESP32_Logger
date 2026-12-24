@@ -2,16 +2,24 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <FS.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include "../core/SensorTypes.h"
+#include "../core/LazySlots.h"
+#include "AlertCond.h"
 
 // ============================================================================
 // AlertEngine — rule-based alert evaluation for IoT sensor readings.
 //
 // Rules are persisted in /alerts.json on LittleFS.  evaluate() is called
-// from ProcessingTask after every successful sensor read.  When a rule
-// condition is met for at least `duration_s` seconds, actions are dispatched:
+// from ProcessingTask after every successful sensor read.  A rule has one to
+// three conditions (AlertCond.h), each on a reading or on how far it has moved
+// within a window.  When all of them have held at the same time for at least
+// `duration_s` seconds, actions are dispatched:
 //   ACTION_TOAST   → pushed to an in-memory toast ring buffer (GET /api/alerts/toasts)
 //   ACTION_MQTT    → published to <prefix>/alerts/<rule_id> via MqttExporter
+//   ACTION_KINDLE  → its name across the top of the Kindle page for as long as
+//                    it is firing: nothing is dispatched, the page asks (showing())
 //
 // Thread safety: evaluate() is called from the ProcessingTask FreeRTOS task;
 // load/save/snooze/toJson/fromJson are called from the AsyncWebServer task.
@@ -25,20 +33,35 @@ constexpr int ALERT_TOAST_MAX    = 8;   // in-RAM toast ring
 // Action bitmask values
 constexpr uint8_t ACTION_TOAST   = 0x01;
 constexpr uint8_t ACTION_MQTT    = 0x02;
+constexpr uint8_t ACTION_KINDLE  = 0x04;
 
-// Epsilon for float equality comparison in _evalOp ("==" operator)
-constexpr float ALERT_FLOAT_EPS  = 0.001f;
+/// What the conditions of a rule measured when it fired, in their order.
+struct AlertValues {
+    float   v[ALERT_MAX_CONDS] = {};
+    uint8_t n = 0;
+};
+
+/// A rule that is firing now, for a page that shows it for as long as it is.
+struct AlertShown {
+    char      name[48] = {};
+    AlertCond cond;             ///< its first condition, with what it last measured
+    uint32_t  since    = 0;
+};
 
 struct AlertToast {
     char     rule_id[24];
     char     name[48];
-    float    value;
+    AlertValues values;
     uint32_t ts;
 };
 
 class AlertEngine {
 public:
     AlertEngine();
+    /// Never runs on the device; it keeps a host test's leak check clean.
+    ~AlertEngine() { delete[] _rules; }
+    AlertEngine(const AlertEngine&) = delete;
+    AlertEngine& operator=(const AlertEngine&) = delete;
 
     // Called once from setup() after LittleFS is mounted.
     bool begin(fs::FS& fs, const char* path = "/alerts.json");
@@ -57,13 +80,17 @@ public:
     // Snooze one rule by id until `until_ts` (unix ts; 0 = clear snooze).
     bool snooze(const char* ruleId, uint32_t until_ts);
 
-    // Whether a rule on this very sensor and metric is firing now, and what it
-    // says: its operator into `op` (4 bytes) and its threshold. `firing` alone
+    // Whether a rule with a condition on this very sensor and metric is firing
+    // now, and that condition into `out`. `firing` alone
     // does not answer that: evaluate() leaves a rule it skips, snoozed or
     // switched off, as it was. A sensor that has gone quiet leaves its rule
     // firing too, and that is the caller's to know.
     bool firingRule(const char* sensor, const char* metric, uint32_t nowTs,
-                    char* op, float& threshold) const;
+                    AlertCond& out) const;
+
+    // The rules firing now that have ACTION_KINDLE, the newest first: `max` of
+    // them at most into `out`, and how many there are in all.
+    int showing(uint32_t nowTs, AlertShown* out, int max) const;
 
     // Toast queue — consumed by GET /api/alerts/toasts endpoint.
     bool popToast(AlertToast& out);
@@ -79,16 +106,14 @@ private:
     struct Rule {
         char     id[24]     = {};
         char     name[48]   = {};
-        char     sensor[17] = {};
-        char     metric[16] = {};
-        char     op[4]      = {};    // ">", "<", ">=", "<=", "=="
-        float    threshold  = 0.0f;
+        AlertCond cond[ALERT_MAX_CONDS];
+        uint8_t  conds      = 1;      // how many of them are used
         uint32_t duration_s = 0;
         uint8_t  actions    = ACTION_TOAST;
         bool     enabled    = false;
         uint32_t snooze_until = 0;
         // Evaluation state (not persisted)
-        uint32_t condFirstMetTs = 0;  // unix ts when condition first became true
+        uint32_t condFirstMetTs = 0;  // unix ts since when all conditions have held
         bool     firing         = false;
         uint32_t lastFiredTs    = 0;
     };
@@ -97,13 +122,19 @@ private:
     struct HistEntry {
         uint32_t ts       = 0;
         char     rule_id[24] = {};
-        float    value    = 0.0f;
-        bool     changed  = false;   // the rule has watched another metric since
+        AlertValues values;
+        bool     changed  = false;   // the rule has measured something else since
     };
 
     // ---- State --------------------------------------------------------------
-    Rule      _rules[ALERT_MAX_RULES];
+    // Exactly as many as there are: eight at full size would be 2 KB of RAM
+    // from boot. A new list is built whole before it takes the old one's place.
+    Rule*     _rules     = nullptr;
     int       _ruleCount = 0;
+
+    // The histories that conditions on a change need, one per sensor and
+    // metric, made when a rule first asks for one.
+    LazySlots<AlertTrend, ALERT_MAX_RULES * ALERT_MAX_CONDS> _trends;
 
     HistEntry _history[ALERT_HISTORY_MAX];
     int       _histHead  = 0;   // next write position
@@ -132,14 +163,22 @@ private:
     int            _pendingMqttCount = 0;
 
     // ---- Helpers ------------------------------------------------------------
-    bool  _evalOp(float val, const char* op, float threshold) const;
-    void  _dispatch(const Rule& rule, float val, uint32_t ts);
-    void  _pushToast(const Rule& rule, float val, uint32_t ts);
-    void  _appendHistory(const Rule& rule, float val, uint32_t ts);
+    AlertTrend* _trendFor(const char* sensor, const char* metric) const;
+    void  _syncTrends();           // make and drop histories to fit _rules
+    static AlertValues _measured(const Rule& rule);
+    void  _dispatch(const Rule& rule, uint32_t ts);
+    void  _pushToast(const Rule& rule, uint32_t ts);
+    void  _appendHistory(const Rule& rule, uint32_t ts);
+    bool  _loadRules(JsonArray arr, bool strict);
+    void  _ruleToJson(JsonObject o, const Rule& rule) const;
+    void  _histToJson(JsonArray arr) const;
     bool  _save() const;           // write _rules to _path; caller holds mutex
-    bool  _parseRule(JsonObject o, Rule& out) const;
+    bool  _parseRule(JsonObjectConst o, Rule& out) const;
     uint8_t _parseActions(JsonArrayConst arr) const;
 };
+
+/// `value`, and `values` when a rule has several conditions.
+void alertValuesToJson(JsonObject o, const AlertValues& v);
 
 // Global singleton — defined in AlertEngine.cpp
 extern AlertEngine alertEngine;
