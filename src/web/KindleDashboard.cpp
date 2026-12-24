@@ -91,14 +91,17 @@ struct KdPageResponse : public StringResponse {
 // browser with no script keeps the meta refresh.
 //
 // Any status counts as an answer, the 404 this HEAD gets included: what is
-// asked is whether there is a collector there. S, T and L come before it:
+// asked is whether there is a collector there. On a turned page the strip goes
+// into the turned box, or it would be upside down. S, T and L come before it:
 // seconds, the page's time, and the words in front of that.
 static const char KD_RELOAD_JS[] PROGMEM =
     "(function(){var f=0;function bad(){if(++f==2&&T){var e=document.createElement('div');"
     "e.style.cssText='position:absolute;left:0;top:0;width:100%;background:#000;color:#fff;"
     "font:bold 26px serif;text-align:center;padding:8px 0';"
     "e.appendChild(document.createTextNode(L+' '+T));"
-    "document.body.style.opacity='.45';document.documentElement.appendChild(e)}"
+    "var b=document.body,r=b.firstChild,i;if(!r||r.className!='rot')r=b;"
+    "for(i=0;i<r.childNodes.length;i++)if(r.childNodes[i].style)r.childNodes[i].style.opacity='.45';"
+    "r.appendChild(e)}"
     "setTimeout(ask,15000)}"
     "function ask(){var x=new XMLHttpRequest(),d=0,k=setTimeout(function(){end(0)},20000);"
     "function end(ok){if(d)return;d=1;clearTimeout(k);if(ok)location.reload();"

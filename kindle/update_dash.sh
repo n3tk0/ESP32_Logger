@@ -1592,10 +1592,6 @@ menu_word() {
     return 1
 }
 
-# THE SCRIPT'S OWN WORDS, in the language the collector last said it is set to
-# (LANG, a payload key, so the cached page brings it back after a restart).
-# They stay in this file because the moment they are wanted most is the one
-# where the collector cannot be asked. Anything but "bg" is English.
 # The settings bar's word for find, the reader's own or this file's.
 menu_word2() {
     MENU_WORD_DEF=""
@@ -1609,6 +1605,10 @@ menu_word2() {
     [ -n "$MENU_WORD" ]
 }
 
+# THE SCRIPT'S OWN WORDS, in the language the collector last said it is set to
+# (LANG, a payload key, so the cached page brings it back after a restart).
+# They stay in this file because the moment they are wanted most is the one
+# where the collector cannot be asked. Anything but "bg" is English.
 tr_own() {
     # $1=English $2=Bulgarian -> TR
     if [ "${LANG:-}" = "bg" ]; then TR="$2"; else TR="$1"; fi
