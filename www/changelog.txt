@@ -18,6 +18,7 @@
 - [Fixed] Kindle settings: opened right after a restart, the page could show the built-in places and one Save would overwrite yours; it now waits for the stored ones, and nothing is saved when memory runs out half way.
 - [Fixed] Kindle panel: the calendar and the day's range turn over at midnight without waiting for the next forecast; leftovers of the notice in landscape and a missing forecast drawn as a huge number are gone.
 - [Added] Kindle panel: the tap menu and the status line follow the dashboard's language; the status line says when the Kindle is charging and shows a low battery on a black plate.
+- [Added] Kindle panel: the script records the Kindle's own battery (percent, current, voltage, charging) every 15 minutes in charge.csv beside dash.conf, to show whether a charger keeps up; Settings - Info shows the current and voltage now.
 - [Added] Kindle: an alert that is firing shows on the page when its reading or chart is there: the place turns white on black with the limit in its caption, and the chart gets a dashed line at the limit.
 - [Changed] Kindle settings: the preview shows the live readings in the dashboard's own language and stays in view while you change settings, on a phone too.
 - [Fixed] Kindle panel with a wide typeface (Futura): the clock no longer breaks onto a second line (e.g. at 00:36). The script reads the bold face's own figure widths from its font file and sets the time just small enough to fit its box, centring it by its real width.

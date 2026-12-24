@@ -214,6 +214,13 @@ QUIET_EVERY=15
 # 1 = on.
 STATUS=1
 
+# ── The battery over time ────────────────────────────────────────────────────
+# Minutes between rows in charge.csv, beside this file: percent, current (minus
+# is out of the battery), voltage, charging or not, and POWER. It answers
+# whether a charger keeps up. Holds over a month, then drops the oldest half.
+# 0 = off.
+BATT_LOG_EVERY=15
+
 # ── The first run ────────────────────────────────────────────────────────────
 # When the first fetch fails against the address the package shipped, and no
 # scan has ever been run, look for the collector on this subnet once and say

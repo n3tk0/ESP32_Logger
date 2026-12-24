@@ -66,6 +66,7 @@ static constexpr const char* const READER_OWN[] = {
     "esp32dash/collectors",
     "esp32dash/kual.log",
     "esp32dash/last.txt",
+    "esp32dash/charge.csv",
 };
 
 /// A version is shown to people and sent back in a query string, so it is

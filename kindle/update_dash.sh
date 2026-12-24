@@ -164,6 +164,9 @@ STATUS=1
 # Look for the collector by itself, once, when the first fetch fails against an
 # address nobody has changed. 1 = on.
 AUTO_FIND=1
+# Minutes between rows in charge.csv, this Kindle's own battery over time — see
+# batt_log(). 0 = off.
+BATT_LOG_EVERY=15
 # WHICH SHAPE THE PAGE IS DRAWN IN, and who decides.
 #
 #   auto        the collector says, in PAGE_MODE. It is the end that knows
@@ -212,7 +215,7 @@ CONF_VER=1
 CONF_VER_NOW=2
 
 conf_keys() {
-    echo "HOST FETCH_TIMEOUT CLOCK_EVERY DATA_EVERY GRAPH_EVERY FORECAST_EVERY FULL_EVERY CLOCK_FLASH_EVERY SENSOR_FLASH_EVERY TRACE POWER WIFI_WAIT GUI_STOP CANVAS TOUCH TOUCH_DEV TOUCH_MAXX TOUCH_MAXY TOUCH_SWAP MENU_LBL MENU_ACT MENU_LBL2 SURE_LBL MODE_LBL WAKE_MENU WAKE_HOLD QUIET_FROM QUIET_TO QUIET_EVERY STATUS AUTO_FIND LAYOUT ROTATE ROTATE_SWAP CLOCK_SYNC CONF_VER"
+    echo "HOST FETCH_TIMEOUT CLOCK_EVERY DATA_EVERY GRAPH_EVERY FORECAST_EVERY FULL_EVERY CLOCK_FLASH_EVERY SENSOR_FLASH_EVERY TRACE POWER WIFI_WAIT GUI_STOP CANVAS TOUCH TOUCH_DEV TOUCH_MAXX TOUCH_MAXY TOUCH_SWAP MENU_LBL MENU_ACT MENU_LBL2 SURE_LBL MODE_LBL WAKE_MENU WAKE_HOLD QUIET_FROM QUIET_TO QUIET_EVERY STATUS AUTO_FIND BATT_LOG_EVERY LAYOUT ROTATE ROTATE_SWAP CLOCK_SYNC CONF_VER"
 }
 
 # THE KEYS THAT ARE NOT NUMBERS, in one place because two places drifted.
@@ -270,6 +273,7 @@ conf_help() {
         QUIET_EVERY)        echo "Minutes between clock updates during quiet hours (0 = as usual)" ;;
         STATUS)             echo "Draw battery, mode and collector state in the footer (1 = on)" ;;
         AUTO_FIND)          echo "Scan for the collector once if the first fetch fails (1 = on)" ;;
+        BATT_LOG_EVERY)     echo "Minutes between rows of this Kindle's battery in charge.csv (0 = off)" ;;
         CONF_VER)           echo "Which upgrades this file has had. Written by the dashboard; leave it alone" ;;
         *)                  echo "" ;;
     esac
@@ -517,6 +521,7 @@ conf_valid() {
                 # A tier like the others, but 0 means "no different from the
                 # rest of the day" rather than "never".
                 QUIET_EVERY) [ "$v" -le 1440 ] ;;
+                BATT_LOG_EVERY) [ "$v" -le 1440 ] ;;
                 # Long enough to press a button and read the bar, short enough
                 # that a panel left alone goes back down the same hour.
                 WAKE_HOLD) [ "$v" -ge 10 ] && [ "$v" -le 900 ] ;;
@@ -2253,6 +2258,9 @@ LOCAL_DAY=""
 #: 1 while the readings on screen are the grey ones from before an outage.
 OFFLINE_SHOWN=0
 CACHE="${DASH_CACHE:-$DASH_DIR/last.txt}"
+#: The battery's record, beside dash.conf too: it is about weeks, and the USB
+#: cable has to be able to read it. See batt_log().
+CHARGE_LOG="${DASH_CHARGE_LOG:-$DASH_DIR/charge.csv}"
 # The addresses a scan found, beside dash.conf for the same reason the cache is
 # — /tmp is a ramdisk and stop.sh empties it. Named HERE, in the file
 # settings.sh sources, because settings.sh is the half that writes it and the
@@ -2898,14 +2906,14 @@ pkg_install() {
         case "$name" in esp32dash/*) ;; *) pkg_fail bad_path; return 1 ;; esac
         case "$name" in *[!A-Za-z0-9._/-]*|*//*|*/./*|*/.|*/../*|*/..) pkg_fail bad_path; return 1 ;; esac
         case "$name" in
-            esp32dash/dash.conf|esp32dash/collectors|esp32dash/kual.log|esp32dash/last.txt)
+            esp32dash/dash.conf|esp32dash/collectors|esp32dash/kual.log|esp32dash/last.txt|esp32dash/charge.csv)
                 pkg_fail bad_path; return 1 ;;
         esac
     done < "$TMP/pkg.list"
     # And again WITHOUT REGARD TO CASE: /mnt/us is FAT, where DASH.CONF is
     # this reader's dash.conf.
     if tr 'A-Z' 'a-z' < "$TMP/pkg.list" |
-            grep -qE ' esp32dash/(dash\.conf|collectors|kual\.log|last\.txt)$'; then
+            grep -qE ' esp32dash/(dash\.conf|collectors|kual\.log|last\.txt|charge\.csv)$'; then
         pkg_fail bad_path
         return 1
     fi
@@ -3900,6 +3908,80 @@ CHARGING=""
 batt_read() {
     BATT=$(lipc-get-prop com.lab126.powerd battLevel 2>/dev/null | tr -dc '0-9')
     CHARGING=$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null | tr -dc '0-9')
+    return 0
+}
+
+# ── The battery over time ────────────────────────────────────────────────────
+#
+# IS THE CHARGER ENOUGH? One look at the battery cannot say; a few days of rows
+# can. charge.csv gets one every BATT_LOG_EVERY minutes: the time, percent, the
+# current in mA (minus is out of the battery), the voltage in mV, whether powerd
+# says it is charging, and POWER.
+#
+# Taken at the top of a tick, before the radio and the screen: comparable from
+# row to row, and blind to the peaks of an update. The percentage has both in it.
+
+#: Where the gauge's driver keeps the same numbers, for firmware with no
+#: gasgauge-info. A pattern, because the folder is named after the board.
+BATT_SYS="${BATT_SYS:-/sys/devices/system/*_battery/*_battery0}"
+#: Past this the older half goes. A row is about 40 bytes: over a month.
+CHARGE_LOG_MAX="${CHARGE_LOG_MAX:-131072}"
+#: The minute (epoch) of the last row; 0 writes one at the first tick.
+CHARGE_LAST=0
+
+# The first whole number in $1, with its sign — "-82 mA" and "Load: -82 mA".
+first_int() {
+    printf '%s\n' "$1" | sed -n 's/^[^0-9-]*\(-\{0,1\}[0-9][0-9]*\).*/\1/p' | head -1
+}
+
+# BATT_MA and BATT_MV; empty where this Kindle does not say.
+#
+# -l IS THE CURRENT. gasgauge-info -c is the charge in percent, the same as -s.
+batt_gauge() {
+    local f
+    BATT_MA=$(first_int "$(gasgauge-info -l 2>/dev/null)")
+    BATT_MV=$(first_int "$(gasgauge-info -v 2>/dev/null)")
+    if [ -z "$BATT_MA" ]; then
+        for f in $BATT_SYS/battery_current; do
+            [ -r "$f" ] && BATT_MA=$(first_int "$(cat "$f" 2>/dev/null)") && break
+        done
+    fi
+    if [ -z "$BATT_MV" ]; then
+        for f in $BATT_SYS/battery_voltage; do
+            [ -r "$f" ] && BATT_MV=$(first_int "$(cat "$f" 2>/dev/null)") && break
+        done
+    fi
+    return 0
+}
+
+batt_log() {
+    local now size
+    [ "${BATT_LOG_EVERY:-0}" -gt 0 ] 2>/dev/null || return 0
+    # In whole minutes, or a tick that lands a second early waits for the next.
+    # A clock that was set back writes a row rather than going quiet until it
+    # has caught up.
+    epoch_now
+    now=$(( EPOCH / 60 ))
+    [ "$now" -ge "$CHARGE_LAST" ] &&
+        [ $(( now - CHARGE_LAST )) -lt "$BATT_LOG_EVERY" ] && return 0
+    CHARGE_LAST="$now"
+    batt_read
+    batt_gauge
+    # IN BRACES, so that a volume that is not there — the cable in a computer
+    # takes /mnt/us away — costs a row and not a complaint every time.
+    {
+        [ -s "$CHARGE_LOG" ] ||
+            echo "time,percent,current_ma,voltage_mv,charging,power" > "$CHARGE_LOG"
+        echo "$(date '+%Y-%m-%d %H:%M'),$BATT,$BATT_MA,$BATT_MV,$CHARGING,${POWER:-awake}" >> "$CHARGE_LOG"
+    } 2>/dev/null
+    size=$(wc -c 2>/dev/null < "$CHARGE_LOG" | tr -dc '0-9')
+    if [ "${size:-0}" -gt "$CHARGE_LOG_MAX" ]; then
+        # tail -c starts inside a row; the sed drops that piece.
+        { head -1 "$CHARGE_LOG"
+          tail -c "$(( CHARGE_LOG_MAX / 2 ))" "$CHARGE_LOG" | sed 1d
+        } > "$CHARGE_LOG.trim" 2>/dev/null &&
+            mv "$CHARGE_LOG.trim" "$CHARGE_LOG" 2>/dev/null
+    fi
     return 0
 }
 
@@ -6131,6 +6213,8 @@ while true; do
     gui_apply
     canvas_apply
     touch_apply
+    # Before the radio comes up: see batt_log().
+    batt_log
     # Which hour we are in, and therefore how often the clock is drawn and
     # whether anything is allowed to flash.
     clock_tier
