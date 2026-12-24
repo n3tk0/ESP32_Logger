@@ -257,7 +257,7 @@ function ndRowHtml(n) {
   var html =
     '<div class="node-row' + (isOpen ? " node-row-open" : "") + '" data-click="nodesToggleRow" data-args=\'["' + n.key + '"]\'>' +
       '<div class="node-row-name">' +
-        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><strong style="font-size:13px">' + esc(n.name) + "</strong>" + statusBadge + ndCfgBadge(n) + ndFwRowChip(n) + "</div>" +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><strong style="font-size:13px">' + esc(n.name) + "</strong>" + statusBadge + ndTroubleBadges(n) + ndCfgBadge(n) + ndFwRowChip(n) + "</div>" +
         '<span class="mono" style="font-size:11px;color:var(--text-3)">' +
           (n.transport === "espnow" ? "node " + n.raw.node_id + " · " + esc(n.raw.mac) : esc(n.raw.metrics && n.raw.metrics.length ? n.raw.metrics.map(function (m) { return m.metric; }).join(", ") : "")) +
         "</span>" +
@@ -273,6 +273,18 @@ function ndRowHtml(n) {
 
   if (isOpen) html += ndDetailHtml(n);
   return html;
+}
+
+// What keeps a WiFi node's readings from arriving although it posts: no sensor
+// here takes them, or two boards post under one name. Both look like a healthy
+// node with odd charts, so the row says it.
+function ndTroubleBadges(n) {
+  if (n.transport !== "wifi") return "";
+  function b(key) {
+    return '<span class="badge warn" title="' + esc(ndT("nodes." + key + "Title", { name: n.name })) + '">' +
+      esc(ndT("nodes." + key)) + "</span>";
+  }
+  return (n.raw.no_sensor ? b("noSensor") : "") + (n.cfg && n.cfg.conflict ? b("nameConflict") : "");
 }
 
 // The config-state badge beside a row's name. It comes from the `cfg` the
