@@ -968,6 +968,11 @@ correction is configured (`ambient_temp_sensor`, or a temperature calibration
 that moves the number). Without one it is dropped, because it would be a
 bit-for-bit copy of `humidity` — see §BME280/BME688 self-heating.
 
+Each sensor also carries `last_values`, one entry per metric:
+`"temperature": {"v": 21.4, "u": "C", "ts": 1710086380, "q": 1}`. `q` is the
+reading's quality; the pages take a remote metric for late by `q` = 3 and not
+by its age, because a node sends each metric at its own interval.
+
 **`GET /api/modules`** — schema-driven module manager. Each registered `IModule`
 (`wifi`, `ota`, `theme`, `datalog`, `time`) is listed with a description, a live
 status chip and an enable toggle.

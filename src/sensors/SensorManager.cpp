@@ -569,7 +569,7 @@ void SensorManager::toJson(JsonArray arr) const {
         for (int m = 0; m < sl.mcount; m++) {
             SensorReading r;
             if (!webRingBuf.findLast(sl.sensor->getId(), sl.metrics[m], r)) continue;
-            // {v: 23.5, u: "C", ts: 1714492800}
+            // {v: 23.5, u: "C", ts: 1714492800, q: 1}
             // Frontend renders the value+unit pair and uses ts for per-metric
             // staleness.  serialized() embeds the raw number string so we
             // don't lose decimal precision through ArduinoJson's float path.
@@ -579,6 +579,10 @@ void SensorManager::toJson(JsonArray arr) const {
             mv["v"]  = serialized(String(vBuf));
             mv["u"]  = jsonCopy(r.unit);
             mv["ts"] = r.timestamp;
+            // A node's metrics each come at their own interval, so its age
+            // alone does not say a value is late; the quality does
+            // (RemoteIngest::staleLimitMs).
+            mv["q"]  = (uint8_t)r.quality;
         }
 
         // Per-card sparkline of the *primary* metric — keeps the payload

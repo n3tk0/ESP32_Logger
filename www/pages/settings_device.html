@@ -73,7 +73,7 @@
             </div>
             <div><strong data-i18n="settingsPages.devBootCount">Boot Count</strong>
               <div id="siBoot">–</div>
-              <button type="submit" name="resetBootCount" value="1" class="btn warn"
+              <button type="submit" data-needs="status" name="resetBootCount" value="1" class="btn warn"
                       style="margin-top:.35rem"
                       data-confirm="Reset boot counter to 0?">
                 <span data-icon="refresh-cw"></span> <span data-i18n="settingsPages.devReset">Reset</span>
@@ -120,6 +120,6 @@
         </div>
       </div>
 
-      <button type="submit" class="btn primary"><span data-icon="save"></span> <span data-i18n="common.save">Save</span></button>
+      <button type="submit" data-needs="status" class="btn primary"><span data-icon="save"></span> <span data-i18n="common.save">Save</span></button>
     </form>
   </section>

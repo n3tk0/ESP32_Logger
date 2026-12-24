@@ -1335,7 +1335,9 @@ select.input { appearance:none; background-image:url("data:image/svg+xml;utf8,<s
 .alert-rule.snoozed .ar-state { background:var(--warn); }
 .ar-name { font-weight:600; font-size:13px; }
 .ar-expr { font-family:var(--mono); font-size:11px; color:var(--text-3); margin-top:2px; }
-.ar-actions { display:flex; gap:4px; align-items:center; }
+.ar-actions { display:flex; gap:4px; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
+.ar-snooze { height:26px; max-width:120px; font-size:11.5px; color:var(--text-2); background:var(--panel-2); border:1px solid var(--border); border-radius:6px; }
+.alert-rule.off .ar-name, .alert-rule.off .ar-expr { opacity:.55; }
 .ar-meta { display:flex; flex-direction:column; align-items:flex-end; gap:2px; }
 .ar-trips.warn { color:var(--warn); }
 .ar-last { font-size:11px; color:var(--text-4); font-family:var(--mono); }

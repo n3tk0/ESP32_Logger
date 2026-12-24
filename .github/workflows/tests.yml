@@ -427,6 +427,14 @@ jobs:
           sleep 2
           MOCK_PORT=8796 python3 tests/web/drive_sensor_chart.py
 
+      - name: Drive the pages with the device failing (web guards, alerts)
+        # A failed read drew defaults with Save active, and Save then wrote
+        # them over the real sensors and settings.
+        run: |
+          python3 tests/web/mock_device.py 8798 &
+          sleep 2
+          MOCK_PORT=8798 python3 tests/web/drive_web_guards.py
+
       - name: Drive the Overview sparklines (one /api/sparks request)
         # Each Overview card asked /api/data for its own sparkline: nine
         # requests on a two-sensor Collector. They share one now.

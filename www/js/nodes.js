@@ -94,19 +94,23 @@ function ndIsProblem(n) {
 
 // ── Fetch + merge ───────────────────────────────────────────────────────────
 
+// The last read of each list did not get through (as opposed to "none" and
+// "not in this build"). What it said before stays on the page.
+var ndEspnowFailed = false, ndRemoteFailed = false;
 function ndFetchEspnow() {
   return fetchWithTimeout("/api/espnow/status", {}, 15000)
     .then(function (r) {
       // A 404, or a 200 that is not JSON (an older firmware answered a route
       // it lacked with the web UI's own index.html): not in this build. An
       // error is still an error — the count has to fail, not read as none.
-      if (r.status === 404) { ndEspnowAvailable = false; return null; }
+      if (r.status === 404) { ndEspnowAvailable = false; ndEspnowFailed = false; return null; }
       if (!r.ok) throw new Error("HTTP " + r.status);
-      if (!/json/.test(r.headers.get("Content-Type") || "")) { ndEspnowAvailable = false; return null; }
+      if (!/json/.test(r.headers.get("Content-Type") || "")) { ndEspnowAvailable = false; ndEspnowFailed = false; return null; }
       ndEspnowAvailable = true;
+      ndEspnowFailed = false;
       return r.json();
     })
-    .catch(function () { ndEspnowAvailable = ndEspnowAvailable === false ? false : null; return null; });
+    .catch(function () { ndEspnowFailed = ndEspnowAvailable !== false; return null; });
 }
 
 function ndFetchRemote() {
@@ -115,13 +119,14 @@ function ndFetchRemote() {
       // A 404, or a 200 that is not JSON (an older firmware answered a route
       // it lacked with the web UI's own index.html): not in this build. An
       // error is still an error — the count has to fail, not read as none.
-      if (r.status === 404) { ndRemoteAvailable = false; return null; }
+      if (r.status === 404) { ndRemoteAvailable = false; ndRemoteFailed = false; return null; }
       if (!r.ok) throw new Error("HTTP " + r.status);
-      if (!/json/.test(r.headers.get("Content-Type") || "")) { ndRemoteAvailable = false; return null; }
+      if (!/json/.test(r.headers.get("Content-Type") || "")) { ndRemoteAvailable = false; ndRemoteFailed = false; return null; }
       ndRemoteAvailable = true;
+      ndRemoteFailed = false;
       return r.json();
     })
-    .catch(function () { ndRemoteAvailable = ndRemoteAvailable === false ? false : null; return null; });
+    .catch(function () { ndRemoteFailed = ndRemoteAvailable !== false; return null; });
 }
 
 function ndMerge() {
@@ -170,11 +175,13 @@ function ndRenderKpis() {
   var online = ndList.filter(function (n) { return n.online; }).length;
   var enCount = ndList.filter(function (n) { return n.transport === "espnow"; }).length;
   var rnCount = total - enCount;
-  setEl("nd-kpi-total", total);
+  // Nothing read yet is not "no nodes".
+  var unknown = !total && (ndEspnowFailed || ndRemoteFailed);
+  setEl("nd-kpi-total", unknown ? "–" : total);
   document.getElementById("nd-kpi-total-d").textContent =
     enCount || rnCount ? enCount + " ESP-NOW · " + rnCount + " WiFi" : "";
 
-  setEl("nd-kpi-online", online);
+  setEl("nd-kpi-online", unknown ? "–" : online);
   var onlineUnitEl = document.getElementById("nd-kpi-online-unit");
   if (onlineUnitEl) onlineUnitEl.textContent = total ? "/ " + total : "";
   var worstOffline = ndList.filter(function (n) { return !n.online; })
@@ -899,11 +906,14 @@ function ndRenderRows() {
 
   if (!ndList.length) {
     var bothAbsent = ndEspnowAvailable === false && ndRemoteAvailable === false;
-    var msg = bothAbsent ? ndT("nodes.notInBuildBoth")
+    var failed = ndEspnowFailed || ndRemoteFailed;
+    var msg = failed ? ndT("nodes.couldNotRead")
+      : bothAbsent ? ndT("nodes.notInBuildBoth")
       : ndEspnowAvailable === false ? ndT("nodes.notInBuildEspnow")
       : ndRemoteAvailable === false ? ndT("nodes.notInBuildRemote")
       : ndT("nodes.noNodesPaired");
-    box.innerHTML = '<p class="hint" style="margin:14px">' + esc(msg) + "</p>";
+    box.innerHTML = '<p class="hint" style="margin:14px">' + esc(msg) +
+      (failed ? ' <button type="button" class="btn" data-click="nodesRefresh">' + esc(ndT("common.tryAgain")) + "</button>" : "") + "</p>";
   } else if (!visible.length) {
     box.innerHTML = '<p class="hint" style="margin:14px">' + esc(ndT("nodes.noMatch")) + "</p>";
   } else {
@@ -971,9 +981,8 @@ function nodesPair() {
         // The whole point of the window is that a node joins DURING it, so
         // the tick has to redraw the LIST, not just the open/closed badge —
         // otherwise the node that was just adopted stays invisible until
-        // something else refreshes. Not nodesRefresh() though: that clears
-        // ndDrafts, which would throw away an unsaved edit every 5 s for as
-        // long as the window is open.
+        // something else refreshes. Not nodesRefresh() though: that reads
+        // the firmware list and every open row's settings again each time.
         var deadline = Date.now() + ((parseInt(d.seconds, 10) || 120) + 15) * 1000;
         ndPairTimer = setInterval(function () {
           // Left the page, or the window outlived its own length (which a
@@ -1201,9 +1210,7 @@ function nodesSave() {
     });
 
     if (failed.length) {
-      // Keep the drafts that failed: nodesRefresh() would clear them, so the
-      // edit the reader was trying to save is exactly what would be thrown
-      // away by the failure to save it. The savebar stays up with the work
+      // The drafts that failed are kept: the savebar stays up with the work
       // still in it, which is what makes Save worth pressing again.
       var f = failed[0];
       var fr = f.key ? ndRowByCfgKey(f.key) : null;
@@ -1220,6 +1227,7 @@ function nodesSave() {
 
 function nodesDiscard() {
   ndDrafts = {};
+  ndSaveErr = {};
   ndOfflineDraft = null;
   nodesRefresh();
 }
@@ -1390,7 +1398,7 @@ function ndHoCountNodes() {
     ndEspnowData = res[0];
     ndRemoteData = res[1];
     ndMerge();
-    if (ndEspnowAvailable === null || ndRemoteAvailable === null) return null;
+    if (ndEspnowFailed || ndRemoteFailed) return null;
     return ndList.length;
   });
 }
@@ -2041,19 +2049,21 @@ function ndReloadLists() {
   });
 }
 
+// What is typed and not saved survives this: only Discard (nodesDiscard) and
+// a save the device took drop a draft. Refresh, pairing, adding and forgetting
+// a node all read the lists again, and used to throw the edits away with them.
 function nodesRefresh() {
   return Promise.all([ndFetchEspnow(), ndFetchRemote()]).then(function (res) {
-    ndEspnowData = res[0];
-    ndRemoteData = res[1];
-    // A fresh read from the device is the new baseline, so nothing is
-    // outstanding against it any more — including after a save, where these
-    // drafts are exactly what was just written. The node settings are read
-    // again too, lazily, the next time a row is drawn open.
-    ndDrafts = {};
-    ndOfflineDraft = null;
-    ndCfg = {};
-    ndSaveErr = {};
+    if (res[0] || !ndEspnowFailed) ndEspnowData = res[0];
+    if (res[1] || !ndRemoteFailed) ndRemoteData = res[1];
+    // The node settings are read again too, lazily, the next time a row is
+    // drawn open — except where an edit stands, which is made against the
+    // copy it was started from.
     ndMerge();
+    var dirty = {};   // a draft put back as it was, or of a forgotten node, is no edit
+    ndDirtyNodes().forEach(function (x) { dirty[x.key] = 1; });
+    for (var d in ndDrafts) if (!dirty[d]) delete ndDrafts[d];
+    for (var k in ndCfg) if (!ndDrafts[k]) { delete ndCfg[k]; delete ndSaveErr[k]; }
     ndRenderKpis();
     ndRenderRows();
     ndRenderPairState();
@@ -2061,13 +2071,14 @@ function nodesRefresh() {
     ndShowCards();
 
     var oiv = document.getElementById("nd-offline-iv");
-    if (oiv && ndEspnowData && ndEspnowData.offline_intervals) oiv.value = ndEspnowData.offline_intervals;
-
-    var bar = document.getElementById("nd-savebar");
-    if (bar) bar.hidden = true;
+    if (oiv && ndOfflineDraft !== null) oiv.value = ndOfflineDraft;
+    else if (oiv && ndEspnowData && ndEspnowData.offline_intervals) oiv.value = ndEspnowData.offline_intervals;
+    ndDirtyRefresh();
 
     if (ndEspnowAvailable === false && ndRemoteAvailable === false) {
       ndMsg(ndT("nodes.notInBuildBoth"), "err");
+    } else if ((ndEspnowFailed || ndRemoteFailed) && ndList.length) {
+      ndMsg(ndT("nodes.couldNotRead"), "err");   // the rows shown are the last ones read
     }
     // The firmware card and the rows' firmware sections read their own
     // endpoint, after the lists so its redraw lands on rows that exist.

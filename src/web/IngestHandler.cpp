@@ -1,12 +1,68 @@
 #include "IngestHandler.h"
 #include "../core/LogRing.h"   // Log: Serial + the RTC log ring (/api/log)
 
-#ifdef FEATURE_REMOTE_NODES
-
 #include <Arduino.h>
-#include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
 #include <new>                        // nothrow, for the body buffer
+
+// ── One body, however many TCP segments it arrives in ───────────────────────
+//
+// THIS USED TO REFUSE ANYTHING THAT DID NOT ARRIVE IN ONE PIECE, and while the
+// cap was 1 KB that was very nearly always true. It stopped being true the
+// moment the cap went to 4 KB for buffered batches: ESPAsyncWebServer hands
+// over a body one TCP segment at a time, the ESP32's MSS is about 1.4 KB, and
+// a batch of forty-eight readings is roughly 2.9 KB. So every batch large
+// enough to need the new cap was answered 413 — and the node holds a batch on
+// any non-200, which means a node that fell far enough behind to send a large
+// batch could never send anything again. The feature would have failed exactly
+// when it was needed.
+//
+// Accumulating through _tempObject is what /api/firstrun and
+// /api/kindle/slots already do, and the shape is theirs: allocate on the
+// opening segment, register the disconnect cleaner immediately after (a client
+// that drops mid-body would otherwise orphan the buffer, because the delete at
+// the end never runs), and answer once, when the last byte is in.
+String* accumulateBody(AsyncWebServerRequest* req, const uint8_t* data, size_t len,
+                       size_t index, size_t total, size_t cap) {
+    // The size check answers only on the opening segment. Every req->send()
+    // overwrites the request's response object — leaking the previous one —
+    // and writes another HTTP response onto the same socket, so replying per
+    // segment corrupts the connection.
+    if (total > cap) {
+        if (index == 0) {
+            req->send(413, "application/json",
+                      "{\"ok\":false,\"error\":\"body too large\"}");
+        }
+        return nullptr;
+    }
+
+    if (index == 0) {
+        req->_tempObject = new (std::nothrow) String();
+        if (!req->_tempObject) {
+            req->send(500, "application/json",
+                      "{\"ok\":false,\"error\":\"out of memory\"}");
+            return nullptr;
+        }
+        req->onDisconnect([req]() {
+            delete static_cast<String*>(req->_tempObject);
+            req->_tempObject = nullptr;
+        });
+        static_cast<String*>(req->_tempObject)->reserve(total);
+    }
+
+    String* buf = static_cast<String*>(req->_tempObject);
+    if (!buf) return nullptr;             // the opening segment failed to allocate
+    buf->concat(reinterpret_cast<const char*>(data), len);
+    if (index + len < total) return nullptr;
+    req->_tempObject = nullptr;           // the caller's now; the cleaner sees null
+    return buf;
+}
+
+void answeredInBody(AsyncWebServerRequest*) {}
+
+#ifdef FEATURE_REMOTE_NODES
+
+#include <ArduinoJson.h>
 #include <math.h>                     // isfinite(), before the ingest calls do it
 #include <time.h>                     // the collector's clock, to judge the node's
 
@@ -412,61 +468,6 @@ static void handleIngestPayload(AsyncWebServerRequest* req,
         req->send(200, "application/json", out);
     }
 }
-
-// ── One body, however many TCP segments it arrives in ───────────────────────
-//
-// THIS USED TO REFUSE ANYTHING THAT DID NOT ARRIVE IN ONE PIECE, and while the
-// cap was 1 KB that was very nearly always true. It stopped being true the
-// moment the cap went to 4 KB for buffered batches: ESPAsyncWebServer hands
-// over a body one TCP segment at a time, the ESP32's MSS is about 1.4 KB, and
-// a batch of forty-eight readings is roughly 2.9 KB. So every batch large
-// enough to need the new cap was answered 413 — and the node holds a batch on
-// any non-200, which means a node that fell far enough behind to send a large
-// batch could never send anything again. The feature would have failed exactly
-// when it was needed.
-//
-// Accumulating through _tempObject is what /api/firstrun and
-// /api/kindle/slots already do, and the shape is theirs: allocate on the
-// opening segment, register the disconnect cleaner immediately after (a client
-// that drops mid-body would otherwise orphan the buffer, because the delete at
-// the end never runs), and answer once, when the last byte is in.
-String* accumulateBody(AsyncWebServerRequest* req, const uint8_t* data, size_t len,
-                       size_t index, size_t total, size_t cap) {
-    // The size check answers only on the opening segment. Every req->send()
-    // overwrites the request's response object — leaking the previous one —
-    // and writes another HTTP response onto the same socket, so replying per
-    // segment corrupts the connection.
-    if (total > cap) {
-        if (index == 0) {
-            req->send(413, "application/json",
-                      "{\"ok\":false,\"error\":\"body too large\"}");
-        }
-        return nullptr;
-    }
-
-    if (index == 0) {
-        req->_tempObject = new (std::nothrow) String();
-        if (!req->_tempObject) {
-            req->send(500, "application/json",
-                      "{\"ok\":false,\"error\":\"out of memory\"}");
-            return nullptr;
-        }
-        req->onDisconnect([req]() {
-            delete static_cast<String*>(req->_tempObject);
-            req->_tempObject = nullptr;
-        });
-        static_cast<String*>(req->_tempObject)->reserve(total);
-    }
-
-    String* buf = static_cast<String*>(req->_tempObject);
-    if (!buf) return nullptr;             // the opening segment failed to allocate
-    buf->concat(reinterpret_cast<const char*>(data), len);
-    if (index + len < total) return nullptr;
-    req->_tempObject = nullptr;           // the caller's now; the cleaner sees null
-    return buf;
-}
-
-void answeredInBody(AsyncWebServerRequest*) {}
 
 static void handleIngestBody(AsyncWebServerRequest* req, uint8_t* data,
                              size_t len, size_t index, size_t total) {
