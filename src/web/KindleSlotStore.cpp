@@ -5,6 +5,8 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <memory>
+#include <new>
 
 #include "../pipeline/DataPipeline.h"   // fsMutex
 #include "../utils/MutexGuard.h"
@@ -15,7 +17,23 @@ static KindleZones s_zones;
 static bool s_pending    = false;   // kdSlotsPending()
 static bool s_configured = false;   // kdSlotsConfigured()
 
-KindleZones& kdSlots() { return s_zones; }
+const KindleZones& kdSlots() { return s_zones; }
+
+static portMUX_TYPE s_zonesMux = portMUX_INITIALIZER_UNLOCKED;
+
+void kdSlotsSet(const KindleZones& zones) {
+    portENTER_CRITICAL(&s_zonesMux);
+    s_zones = zones;
+    portEXIT_CRITICAL(&s_zonesMux);
+}
+
+bool kdSlotFor(int zone, const char* sensorId, KindleSlot& out) {
+    portENTER_CRITICAL(&s_zonesMux);
+    const bool hit = strcmp(s_zones.z[zone].sensorId, sensorId) == 0;
+    if (hit) out = s_zones.z[zone];
+    portEXIT_CRITICAL(&s_zonesMux);
+    return hit;
+}
 
 // ---------------------------------------------------------------------------
 static void copyField(char* dst, size_t cap, JsonVariantConst v) {
@@ -249,7 +267,12 @@ bool kdSlotsSave(fs::FS& fs, const KindleZones& zones, const char* path) {
 
 // ---------------------------------------------------------------------------
 void kdSlotsBegin(fs::FS& fs, const char* outdoorId, const char* indoorId, uint32_t waitMs) {
-    kdSlotsLoad(fs, s_zones, outdoorId, indoorId, KINDLE_SLOTS_FILE, waitMs);
+    // Aside, and then in one piece: the load starts from the built-in places,
+    // and ProcessingTask is reading these.
+    std::unique_ptr<KindleZones> fresh(new (std::nothrow) KindleZones);
+    if (!fresh) { s_pending = true; return; }
+    kdSlotsLoad(fs, *fresh, outdoorId, indoorId, KINDLE_SLOTS_FILE, waitMs);
+    kdSlotsSet(*fresh);
 }
 
 bool kdSlotsPending()    { return s_pending; }

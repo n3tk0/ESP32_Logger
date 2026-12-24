@@ -3289,6 +3289,8 @@ check "$?" "and the page is drawn whole when the collector answers again"
 check "$?" "an alert on what the chart draws stands on a black plate by its heading"
 ( body=$(sed -n '/^while true; do/,/^done$/p' "$KDIR/update_dash.sh")
   printf '%s' "$body" | grep -q '"${ALERTS:-}" != "$ALERTS_WAS"' || exit 1
+  # Back from an outage with other alerts: one chart, not two.
+  printf '%s' "$body" | grep -A3 '! data_stale; then' | grep -q 'ALERTS_WAS=' || exit 2
   exit 0 )
 check "$?" "  and the page is drawn whole when one begins or ends"
 
@@ -3312,9 +3314,15 @@ day_at() {
   got="$WK0_DAY $WK6_DAY $WK_MON_MONTH$WK_SUN_MONTH $WK_TODAY"
   [ "$got" = "9 15 AUGUST 0" ] || { echo "got [$got]" >&2; exit 4; }
   # The forecast's strip frames the cell that has become today.
-  LOCAL_DAY=""; WK_FC=1 WF_NOW=-1 WK_TODAY=3; epoch_now; DATA_EPOCH=$(( EPOCH - 172800 ))
+  LOCAL_DAY=""; WK_FC=1 WF_NOW=-1 WK_TODAY=3 DATA_WDAY=3; epoch_now; DATA_EPOCH=$(( EPOCH - 172800 ))
   day_at "26 12 2026 6"; day_local
   [ "$WF_NOW" = "1" ] || { echo "frame [$WF_NOW]" >&2; exit 5; }
+  # ...every day of it, though WK_TODAY moves along; the seventh is the last.
+  day_at "27 12 2026 7"; day_local; [ "$WF_NOW" = "2" ] || { echo "day 3 [$WF_NOW]" >&2; exit 8; }
+  day_at "31 12 2026 4"; DATA_EPOCH=$(( EPOCH - 590000 )); day_local
+  [ "$WF_NOW" = "6" ] || { echo "day 7 [$WF_NOW]" >&2; exit 9; }
+  day_at "01 01 2027 5"; DATA_EPOCH=$(( EPOCH - 650000 )); day_local; [ "$WF_NOW" = "-1" ] || exit 10
+  load_data; [ "$DATA_WDAY" = "$WK_TODAY" ] || exit 11
   # The same day, and a page that is not stale: nothing is touched.
   LOCAL_DAY=""; WK_TODAY=3; day_at "24 12 2026 4"; day_local; [ "$WK_TODAY" = "3" ] || exit 6
   data_stale() { return 1; }; day_at "25 12 2026 5"; day_local; [ "$WK_TODAY" = "3" ] || exit 7

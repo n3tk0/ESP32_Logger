@@ -1142,9 +1142,8 @@ static void handleKindleSlotsPost(AsyncWebServerRequest* req, uint8_t* data, siz
         return;
     }
 
-    // Only now. The renderers read this without a lock, so it is replaced once,
-    // after the write that makes it survive a reboot.
-    kdSlots() = fresh;
+    // Only now, after the write that makes it survive a reboot.
+    kdSlotsSet(fresh);
     kindleTrackTrends();   // a place's "24 h line" may have changed
 
     JsonDocument res;

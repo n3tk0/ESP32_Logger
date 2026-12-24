@@ -91,8 +91,8 @@ struct KdPageResponse : public StringResponse {
 // the time it is from across its top. ES3, for the reader's old WebKit. A
 // browser with no script keeps the meta refresh.
 //
-// Any status counts as an answer, the 404 this HEAD gets included: what is
-// asked is whether there is a collector there. On a turned page the strip goes
+// Any status counts as an answer: what is asked is whether there is a collector
+// there. On a turned page the strip goes
 // into the turned box, or it would be upside down. S, T and L come before it:
 // seconds, the page's time, and the words in front of that.
 static const char KD_RELOAD_JS[] PROGMEM =
@@ -135,8 +135,11 @@ static void kdSendBusyPage(AsyncWebServerRequest* req) {
     p += F("<!DOCTYPE html><html><head>");
     kdReloadAfter(p, 5, "");
     p += F("</head><body></body></html>");
-    AsyncWebServerResponse* res = req->beginResponse(503, "text/html",
-        p);
+    // A String out of heap drops what does not fit: half a script reloads
+    // nothing, and this one line always does.
+    if (!p.endsWith("</html>"))
+        p = "<meta http-equiv=\"refresh\" content=\"5\">";
+    AsyncWebServerResponse* res = req->beginResponse(503, "text/html", p);
     if (!res) { req->send(503); return; }
     res->addHeader("Retry-After", String(heapBudgetRetryAfter()));
     res->addHeader("Cache-Control", "no-store");
@@ -462,12 +465,11 @@ static KdLast       s_last[KZ_COUNT];
 static portMUX_TYPE s_lastMux = portMUX_INITIALIZER_UNLOCKED;
 
 void kindleNoteReading(const SensorReading& r) {
-    const KindleZones& zones = kdSlots();
+    KindleSlot sl;
     for (int i = 0; i < KZ_COUNT; i++) {
-        // Compared outside the lock: most readings are for no place at all.
-        if (strcmp(zones.z[i].sensorId, r.sensorId) != 0) continue;
+        if (!kdSlotFor(i, r.sensorId, sl)) continue;
         portENTER_CRITICAL(&s_lastMux);
-        kdLastOffer(s_last[i], zones.z[i], r.sensorId, r.metric, r.unit, r.value, r.timestamp);
+        kdLastOffer(s_last[i], sl, r.sensorId, r.metric, r.unit, r.value, r.timestamp);
         portEXIT_CRITICAL(&s_lastMux);
     }
 }
@@ -4056,13 +4058,14 @@ void kindleTrackTrends(bool load) {
 }
 
 /// Whether kdSlots() is the reader's own layout, trying again when the boot
-/// could not read it — see kdSlotsPending(). Every few seconds at most and
+/// could not read it — see kdSlotsPending(). Every two seconds at most, inside
+/// the 2.5 s the editor waits between its own tries, and
 /// with a short wait for the card: this runs on the web server's task.
 bool kindleSlotsReady() {
     if (!kdSlotsPending()) return true;
     static uint32_t tried = 0;
     const uint32_t ms = millis();
-    if ((tried && ms - tried < 5000u) || !configFs()) return false;
+    if ((tried && ms - tried < 2000u) || !configFs()) return false;
     tried = ms ? ms : 1;
     kdSlotsBegin(*configFs(), outdoorSensorId(), indoorSensorId(), 200);
     if (kdSlotsPending()) return false;
@@ -4313,6 +4316,9 @@ void registerKindleDashboard(AsyncWebServer& server) {
     // would put the defaults over the places the boot read.
     if (!s_slotsLoaded && configFs()) kdSlotsBegin(*configFs(), outdoorSensorId(), indoorSensorId());
 
+    // What the page asks before it reloads (KD_RELOAD_JS). A route of its own:
+    // the not-found handler looks through the file system first.
+    server.on("/kindle/up", HTTP_HEAD, [](AsyncWebServerRequest* req) { req->send(204); });
     server.on("/kindle/probe", HTTP_GET, handleKindleProbe);
     server.on("/kindle/clear", HTTP_GET, handleKindleClear);
 #ifdef MODULE_FORECAST_ENABLED

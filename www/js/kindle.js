@@ -424,7 +424,10 @@ function kdLiveLoad() {
           kdLive[it.id + "|" + it.metric] = it.value;
       });
       if (!kdLoaded) return;
-      kdRenderZones();
+      // Not from under somebody typing a caption: the rows are built again
+      // with their next change anyway.
+      var box = document.getElementById("kd-zones");
+      if (!box || !box.contains(document.activeElement)) kdRenderZones();
       kdRenderPreview();
     })
     .catch(function () { /* the examples stay */ });

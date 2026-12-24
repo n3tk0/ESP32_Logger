@@ -1077,6 +1077,17 @@ with sync_playwright() as p:
     check(pg.locator("#kd-zones-unread").count() == 0 and pg.evaluate("kdSlotsOk") is True,
           "a 503 on the places is asked again")
 
+    # The live values arriving late do not take a half-typed caption with them.
+    pg.evaluate("if (kdOpen !== 'hero') kindleZoneOpen('hero')")
+    pg.wait_for_timeout(200)
+    pg.evaluate("document.querySelector('#kd-zones .kd-fields input.input').focus()")
+    pg.keyboard.type("Zz")
+    pg.evaluate("kdLiveLoad()")
+    pg.wait_for_timeout(500)
+    typed = pg.evaluate("document.activeElement.closest('#kd-zones') ? document.activeElement.value : null")
+    check(typed is not None and "Zz" in typed, "late live values leave a caption being typed alone (%r)" % typed)
+    pg.evaluate("document.activeElement.value = document.activeElement.defaultValue; document.activeElement.blur()")
+
     # The whole form in the interface's language, what the script composes too.
     pg.evaluate("I18n.setLang('bg')")
     pg.wait_for_timeout(400)

@@ -2246,6 +2246,8 @@ CACHE_STAMP=""
 #: LAST_OK already carries it, and the second 0 when the cache does not say.
 LAST_DAY=""
 DATA_EPOCH=0
+#: The weekday the payload in hand was made on, as it said it (WK_TODAY).
+DATA_WDAY=""
 #: The day day_local() last put the calendar right for.
 LOCAL_DAY=""
 #: 1 while the readings on screen are the grey ones from before an outage.
@@ -2301,7 +2303,7 @@ month_name() {
 }
 day_local() {
     data_stale || return 0
-    local now d m y wd mon i was
+    local now d m y wd mon i
     now=$(date '+%d.%m')
     [ "$now" != "${LOCAL_DAY:-}" ] || return 0
     LOCAL_DAY="$now"
@@ -2310,17 +2312,17 @@ day_local() {
     case "${WK_TODAY:-}" in [0-6]) ;; *) return 0 ;; esac
     set -- $(date '+%d %m %Y %u')
     d=$(strip_zeros "$1"); m=$(strip_zeros "$2"); y="$3"; wd=$(( $4 - 1 ))
-    was="$WK_TODAY"
     # Formatted by the collector to the reader's choice, for another day.
     DATE=""
     WK_TODAY="$wd"
     # The forecast's strip starts the day after the one it was fetched on:
-    # frame the cell that is today, when it is still one of the seven.
+    # frame the cell that is today, when it is still one of the seven. Counted
+    # from the payload's own day (DATA_WDAY): WK_TODAY is yesterday's by now.
     if [ "${WK_FC:-0}" = "1" ]; then
         WF_NOW=-1
         epoch_now
         [ "${DATA_EPOCH:-0}" -gt 0 ] && [ $(( EPOCH - DATA_EPOCH )) -lt 604800 ] &&
-            [ "$wd" != "$was" ] && WF_NOW=$(( (wd - was + 7) % 7 - 1 ))
+            [ -n "$DATA_WDAY" ] && WF_NOW=$(( (wd - DATA_WDAY + 6) % 7 ))
     fi
     # Back to Monday, across the month's edge if it is there.
     d=$(( d - wd ))
@@ -3229,6 +3231,7 @@ load_data() {
     HAVE_DATA=1
     DATA_FRESH=1
     EVER_FRESH=1
+    case "${WK_TODAY:-}" in [0-6]) DATA_WDAY="$WK_TODAY" ;; *) DATA_WDAY="" ;; esac
     LAST_OK=$(now_clock)
     LAST_DAY=$(date '+%d.%m')
     LOCAL_DAY=""
@@ -6224,6 +6227,7 @@ while true; do
     # zone at once, with the chart of the time in between.
     if [ "${OFFLINE_SHOWN:-0}" = "1" ] && ! data_stale; then
         fetch_graph
+        ALERTS_WAS="${ALERTS:-}"      # in that chart already
         FACE_CHANGED=1
     fi
     # An alert began or ended: its place turned black or back, its line is in
