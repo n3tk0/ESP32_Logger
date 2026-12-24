@@ -113,6 +113,13 @@ with sync_playwright() as pw:
     pg.wait_for_timeout(800)
     auto = pg.eval_on_selector_all(".ov-sensor-pick", "l => Object.fromEntries(l.map(e => [e.dataset.cardBind, e.options[0].textContent]))")
     check(auto.get("aqi") == "Auto: street" and auto.get("environment") == "Auto: inside", "Auto says which sensor it took (%s)" % auto)
+    env = pg.locator("#ov-env-pick")
+    said = env.get_attribute("title")
+    env.select_option("inside")
+    pg.wait_for_timeout(200)
+    check(said == "inside" and env.get_attribute("title") == "Assign sensor", "and a picked sensor gets the list's own hint back (%r)" % env.get_attribute("title"))
+    pads = pg.eval_on_selector_all("#ov-env-kpis > .kpi", "l => l.map(e => getComputedStyle(e).padding)")
+    check(pads == ["14px 14px 40px"] * 3, "the climate tiles leave room for the hour's line (%s)" % pads)
     pg.close()
 
     print("keyboard")

@@ -239,9 +239,9 @@
           '</div>' +
           '<div class="card-body">' +
             '<div class="grid grid-3" style="gap:10px" id="ov-env-kpis">' +
-              '<div class="kpi" style="padding:14px"><div class="kpi-l"><span data-icon="thermometer"></span> ' + esc(ieT("iotExt.temp")) + '</div><div class="kpi-v"><span class="num" id="ov-temp">—</span><span class="unit">°C</span></div><svg class="metric-spark-bg" id="ov-temp-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
-              '<div class="kpi" style="padding:14px"><div class="kpi-l"><span data-icon="droplet"></span> ' + esc(ieT("iotExt.humidity")) + '</div><div class="kpi-v"><span class="num" id="ov-hum">—</span><span class="unit">%</span></div><svg class="metric-spark-bg" id="ov-hum-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
-              '<div class="kpi" style="padding:14px"><div class="kpi-l"><span data-icon="gauge"></span> ' + esc(ieT("iotExt.pressure")) + '</div><div class="kpi-v"><span class="num" id="ov-pres">—</span><span class="unit">hPa</span></div><svg class="metric-spark-bg" id="ov-pres-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
+              '<div class="kpi"><div class="kpi-l"><span data-icon="thermometer"></span> ' + esc(ieT("iotExt.temp")) + '</div><div class="kpi-v"><span class="num" id="ov-temp">—</span><span class="unit">°C</span></div><svg class="metric-spark-bg" id="ov-temp-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
+              '<div class="kpi"><div class="kpi-l"><span data-icon="droplet"></span> ' + esc(ieT("iotExt.humidity")) + '</div><div class="kpi-v"><span class="num" id="ov-hum">—</span><span class="unit">%</span></div><svg class="metric-spark-bg" id="ov-hum-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
+              '<div class="kpi"><div class="kpi-l"><span data-icon="gauge"></span> ' + esc(ieT("iotExt.pressure")) + '</div><div class="kpi-v"><span class="num" id="ov-pres">—</span><span class="unit">hPa</span></div><svg class="metric-spark-bg" id="ov-pres-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -671,7 +671,9 @@
     if (_getBinding(cardId)) ids = [];
     var names = (ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; }).join(", ");
     opt.textContent = names ? ieT("iotExt.autoFrom", { names: names }) : ieT("iotExt.auto");
-    if (names) sel.title = names;
+    // Its own hint comes back once a sensor is picked or none reports.
+    if (sel.dataset.hint === undefined) sel.dataset.hint = sel.title;
+    sel.title = names || sel.dataset.hint;
   }
 
   // The first of `names` the sensor reports, as a number; undefined if none.

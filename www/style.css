@@ -1297,7 +1297,7 @@ select.input { appearance:none; background-image:url("data:image/svg+xml;utf8,<s
 .ov-sensor-pick:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 2px var(--accent-soft); }
 
 /* Environment tiles: the hour's line under the number, not through it. */
-#ov-env-kpis > .kpi { padding-bottom:40px !important; }
+#ov-env-kpis > .kpi { padding:14px 14px 40px; }
 #ov-env-kpis .metric-spark-bg { height:34px; }
 
 /* ── Dynamic sensor metric card (overview library) ── */
