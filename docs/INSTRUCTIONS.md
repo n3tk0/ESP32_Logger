@@ -258,8 +258,8 @@ powered for a minute and a half; if the old version is back, upload again.
 
 Restarting from the web page and going to deep sleep confirm the image first
 (`OtaManager::confirmHealthyStop()`), and so does starting another upload.
-With **Require manual confirm** on, only the button on the OTA page and a deep
-sleep do.
+With **Require manual confirm** on, a restart does not; the button on the OTA
+page, a deep sleep and another upload do.
 
 Firmware built before the end of December 2026 never rolled back: the Arduino core marks
 every image valid before `setup()` unless `verifyRollbackLater()` says

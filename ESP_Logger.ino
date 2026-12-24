@@ -646,10 +646,14 @@ void setup() {
             // Graceful boot/wake — clear counter so a future crash starts
             // the 3-reset window fresh.
             g_consecutiveResets  = 0;
-        } else {
-            // Crash-style reset (WDT, PANIC, brownout, software). Count it.
+        } else if (reason == ESP_RST_PANIC    || reason == ESP_RST_INT_WDT ||
+                   reason == ESP_RST_TASK_WDT || reason == ESP_RST_WDT     ||
+                   reason == ESP_RST_BROWNOUT || reason == ESP_RST_SW) {
+            // Crash-style reset (software: requestFaultRestart()). Count it.
             g_consecutiveResets++;
         }
+        // Anything else is neither: flashing over USB resets the C3 with a
+        // reason this IDF reports as unknown, and is not a crash.
         if (g_consecutiveResets >= RESET_GUARD_MAX) {
             g_safeMode = true;
             s_safeModeFromCrashes = true;
