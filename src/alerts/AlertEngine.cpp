@@ -18,7 +18,6 @@
 #include <LittleFS.h>
 #include "../export/MqttExporter.h"
 #include "../utils/JsonIO.h"
-#include "../core/HeapWatch.h"   // HeapActivity
 #include "../utils/JsonCopy.h"   // jsonCopy
 
 // Forward-declared in Logger.ino (same sketch scope as ApiHandlers.cpp)
@@ -205,12 +204,10 @@ void AlertEngine::evaluate(const SensorReading& r, uint32_t nowTs) {
     } // _mutex released
 
 #ifdef EXPORT_MQTT_ENABLED
-    // Publish staged alerts AFTER releasing the lock. send() takes
-    // arbitrary count; one call dispatches all alerts from this tick.
-    if (g_mqttExporter && stagedCount > 0) {
-        HeapActivity ha(HA_ALERT, "mqtt");
-        g_mqttExporter->send(stagedMqtt, (size_t)stagedCount);
-    }
+    // Handed to ExportTask, which owns the MQTT connection.
+    for (int i = 0; g_mqttExporter && i < stagedCount; i++)
+        if (!g_mqttExporter->queueAlert(stagedMqtt[i]))
+            Log.println("[AlertEngine] MQTT alert not queued");
 #endif
 }
 
@@ -451,6 +448,8 @@ bool AlertEngine::_save() const {
         ho["value"]   = e.value;
         ho["outcome"] = "fired";
     }
+
+    if (doc.overflowed()) return false;   // out of memory: values are missing
 
     // AUDIT 15.9: _save() runs on the web/async task — pass the global fsMutex so
     // atomicWrite serialises against StorageTask and all other FS writers.

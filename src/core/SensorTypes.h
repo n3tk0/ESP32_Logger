@@ -68,7 +68,7 @@ struct SensorReading {
         n += (size_t)_appendJsonEscaped(at(n), room(n), sensorType);
         n += (size_t)snprintf(at(n), room(n), ",\"metric\":");
         n += (size_t)_appendJsonEscaped(at(n), room(n), metric);
-        n += (size_t)snprintf(at(n), room(n), ",\"value\":%.4g,\"unit\":", value);
+        n += (size_t)snprintf(at(n), room(n), ",\"value\":%.6g,\"unit\":", value);
         n += (size_t)_appendJsonEscaped(at(n), room(n), unit);
         n += (size_t)snprintf(at(n), room(n), ",\"q\":%u}", (unsigned)quality);
         return (n >= bufLen) ? -1 : (int)n;

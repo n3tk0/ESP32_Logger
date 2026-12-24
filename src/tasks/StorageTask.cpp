@@ -178,8 +178,8 @@ void storageTaskFunc(void* param) {
     while (TaskManager::running) {
         g_taskHeartbeat[TASK_IDX_STORAGE] = millis();
 
-        // Re-read live config knobs from *p so a settings save or a
-        // /api/config/platform reload applies without a task restart.
+        // Re-read live config knobs from *p so a settings save
+        // applies without a task restart.
         // (AUDIT 11.5)
         if (p) {
             agg.setIntervalSec(p->aggregationIntervalSec

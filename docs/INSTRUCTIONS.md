@@ -251,9 +251,20 @@ partition state `ESP_OTA_IMG_PENDING_VERIFY`. `OtaManager::boot()` arms a
 90-second deadline (`OTA_CONFIRM_TIMEOUT_MS` from `src/setup.h`).
 `OtaManager::tick(millis())` is called every `loop()` iteration
 (`ESP_Logger.ino`). If the device stays up for 90 s the image is
-confirmed. A crash or hardware watchdog reset before then triggers a
-bootloader rollback to the previous partition
-(`OtaManager::boot()`).
+confirmed. Any reset before then makes the bootloader go back to the previous
+partition: a crash, a watchdog, **and a power cut or the reset button**, which
+the bootloader cannot tell from a crash. After an update leave the device
+powered for a minute and a half; if the old version is back, upload again.
+
+Restarting from the web page and going to deep sleep confirm the image first
+(`OtaManager::confirmHealthyStop()`), and so does starting another upload.
+With **Require manual confirm** on, only the button on the OTA page and a deep
+sleep do.
+
+Firmware built before the end of December 2026 never rolled back: the Arduino core marks
+every image valid before `setup()` unless `verifyRollbackLater()` says
+otherwise. The first update *to* a version that has it is covered too, as the
+new image is the one that decides.
 
 ### OTA kill switch (R20)
 
@@ -272,8 +283,11 @@ Safe mode (`g_safeMode = true`) is set in three situations
 (`setup()` in `ESP_Logger.ino`):
 
 1. **Circuit breaker**: `g_consecutiveResets >= 3` non-graceful resets
-   (WDT, panic, brownout) without a 60-second clean uptime between them.
-   Counts are stored in RTC slow memory (`g_consecutiveResets`).
+   (WDT, panic, brownout, a stuck task) without 3 minutes of clean uptime
+   between them. The count is in RTC memory that survives a reset but not a
+   power cut (`g_consecutiveResets`). Entered this way, the device restarts
+   normally by itself after 30 minutes if nobody is connected to its access
+   point, so a passing fault does not leave it offline for good.
 
 2. **LittleFS mount failure**: `LittleFS.begin(formatOnFail=false)` returns
    false. The device boots AP-only with no file system access
@@ -356,20 +370,34 @@ Current writers:
 
 | Line | Written by |
 |------|-----------|
-| `boot#N  reason=<string>` | `_writeResetLog()` (`ESP_Logger.ino`), once per notable reset |
+| `boot#N  reason=<string>` | `_writeResetLog()` (`ESP_Logger.ino`), every boot except a wake from deep sleep |
 | `boot#N  OTA_<event>  running=<label>` | `_logOtaEvent()` (`OtaManager.cpp`) |
 | `boot#N  ESPNOW_SKEW  node=<id>  skew=<±N> s` | `acceptFrame()` (`EspNowIngest.cpp`), when a node's clock is more than `ESPNOW_SKEW_WARN_S` out, at most once an hour per node |
+
+### /crash_log.txt
+
+After a crash or watchdog reset the last log lines from before it, which are
+kept in RTC memory, are appended here (`crashLogAppend()` in
+`src/core/EventLog.cpp`). At 6 KB the file becomes `/crash_log.1.txt` and a new
+one starts. Download both from the Files page when reporting a crash.
 
 ---
 
 ## Troubleshooting
 
+### The Collector is on its own access point after a power cut
+
+It could not join the configured network at boot, usually because the router
+starts slower. It tries again every 3 minutes while nobody is connected to its
+access point, and leaves it once connected (`src/utils/WifiRetry.h`).
+
 ### Device boots into safe mode
 
 **Remedy:** fetch `GET /api/diag` and check `counters.resets` and the
 `resetLog` array. If resets ≥ 3, the circuit breaker fired — identify the
-crash from `resetLog`. A clean power-cycle that stays up for 60 s clears the
-counter (the reset-counter clear in `setup()`, `ESP_Logger.ino`). If `resetLog` shows a LittleFS mount
+crash from `resetLog`. A power-cycle or 3 minutes of
+normal running clears the counter. `/crash_log.txt` has the last log lines
+from before each crash. If `resetLog` shows a LittleFS mount
 error, use the Format Filesystem button in the failsafe UI.
 
 Source: `setup()` in `ESP_Logger.ino`.

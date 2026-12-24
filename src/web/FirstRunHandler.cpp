@@ -42,6 +42,7 @@ bool persistPlatformMode(const char* mode) {
         if (err) return false;
     }
     doc["mode"] = mode;
+    if (doc.overflowed()) return false;   // out of memory: values are missing
 
     return atomicWrite(*cfs, PATH, [&](File& dst) -> bool {
         size_t want    = measureJson(doc);

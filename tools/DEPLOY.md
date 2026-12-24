@@ -798,7 +798,7 @@ The old separate scripts still work:
 - `build_web.py` — Still works independently
 - `flash_bootloader.py` — Still works independently
 - `flash_clean.py` — Still works independently
-- `upload_www.py` — Still works independently
+- `upload_www.py <device ip>` — Steps 1 and 8 of the deploy tool without the menu
 
 But you get more benefits using the unified deploy tool:
 - Single consistent interface

@@ -1,6 +1,7 @@
 #include "HttpExporter.h"
 #include "UrlMask.h"       // the URL in log lines: host only
 #include "../core/LogRing.h"   // Log: Serial + the RTC log ring (/api/log)
+#include "Throttle.h"      // parseRetryAfterS
 #include <new>            // std::nothrow
 #include <HTTPClient.h>
 #include <WiFi.h>
@@ -62,7 +63,7 @@ bool HttpExporter::send(const SensorReading* readings, size_t count) {
 
     // Build JSON array body.
     // Worst-case per reading = 63B fixed template + ts(10) + sensorId(16) +
-    // sensorType(11) + metric(15) + value(~12 for %.4g) + unit(11) +
+    // sensorType(11) + metric(15) + value(~12 for %.6g) + unit(11) +
     // quality(3) = ~139B. Budget 160B/reading gives margin, plus 32B for the
     // "[" / "]" framing and NUL. (Verified: tests/host/test_httpexporter_bufsize.cpp.)
     static const size_t BYTES_PER_READING = 160;
@@ -99,7 +100,7 @@ bool HttpExporter::send(const SensorReading* readings, size_t count) {
         }
         full = appendOk(snprintf(body + pos, bodyLen - pos,
             "{\"ts\":%lu,\"id\":\"%s\",\"sensor\":\"%s\","
-            "\"metric\":\"%s\",\"value\":%.4g,\"unit\":\"%s\",\"q\":%u}",
+            "\"metric\":\"%s\",\"value\":%.6g,\"unit\":\"%s\",\"q\":%u}",
             (unsigned long)r.timestamp, r.sensorId, r.sensorType,
             r.metric, r.value, r.unit, (unsigned)r.quality));
     }
@@ -132,10 +133,25 @@ bool HttpExporter::send(const SensorReading* readings, size_t count) {
     else if (_method[0] && strcasecmp(_method, "POST") != 0) {
         Log.printf("[HTTP] method '%s' not supported — sending POST\n", _method);
     }
+    const char* headers[] = {"Retry-After"};   // collectHeaders copies them
+    http.collectHeaders(headers, 1);
+
     int code = http.sendRequest(verb, (uint8_t*)body, strlen(body));
     bool ok  = (code >= 200 && code < 300);
-    if (!ok) {
-        Log.printf("[HTTP] POST failed, code=%d\n", code);
+    if (code == 429) {
+        // Rate-limited: ExportManager waits instead of retrying (Throttle.h).
+        _throttled   = true;
+        _retryAfterS = parseRetryAfterS(http.header("Retry-After").c_str());
+        Log.printf("[HTTP] %s rate-limited (429) retry-after=%lus\n", verb,
+                   (unsigned long)_retryAfterS);
+    } else if (code >= 400 && code < 500 && code != 408) {
+        // Refused, not lost: a wrong address or token, or data the server
+        // does not take. The same request gets the same answer, so it is
+        // neither retried nor spooled in front of every later batch.
+        Log.printf("[HTTP] %s rejected code=%d - batch dropped\n", verb, code);
+        ok = true;
+    } else if (!ok) {
+        Log.printf("[HTTP] %s failed, code=%d\n", verb, code);
     } else {
         Log.printf("[HTTP] sent to %.*s%s\n", urlHostLen(_url), _url, urlRestMark(_url));
     }

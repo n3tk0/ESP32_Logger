@@ -16,6 +16,12 @@
 // hardware-watchdog reset triggers a bootloader rollback to the previous
 // slot on next boot.
 
+// The Arduino core confirms every image before setup() runs, unless this says
+// it will be done later: initArduino() calls it, and its own weak version
+// returns false. Without it the state here was never PENDING_VERIFY and
+// nothing below did anything: a firmware that crashed at boot stayed.
+extern "C" bool verifyRollbackLater() { return true; }
+
 static bool s_pending       = false;
 static bool s_confirmed     = false;
 static bool s_rollbackCapable = false;   // true only if bootloader supports rollback
@@ -64,7 +70,7 @@ void OtaManager::boot() {
 
     // Check if current firmware needs verification.
     // If the bootloader was NOT built with CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
-    // (default for Arduino IDE pre-built bootloaders), the state will always be
+    // (the core's own 2.0.x ones and tools/bootloader are), the state will always be
     // ESP_OTA_IMG_VALID or ESP_OTA_IMG_UNDEFINED — rollback-on-crash is inactive
     // but manual rollback via rollback() still works.
     esp_ota_img_states_t state;
@@ -154,6 +160,13 @@ bool     OtaManager::requireManualConfirm() { return s_requireManualConfirm; }
 bool OtaManager::confirm() {
     if (s_confirmed) return true;
 
+    // After an upload the active otadata entry is the NEW image's, and the
+    // call below marks whatever is active: it would confirm a firmware that
+    // has not run yet. The running one was confirmed when the upload began.
+    const esp_partition_t* run  = esp_ota_get_running_partition();
+    const esp_partition_t* boot = esp_ota_get_boot_partition();
+    if (run && boot && run->address != boot->address) return false;
+
     esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
     if (err == ESP_OK) {
         s_confirmed       = true;
@@ -166,6 +179,17 @@ bool OtaManager::confirm() {
 
     Log.printf("[OTA] Confirm failed: %s\n", esp_err_to_name(err));
     return false;
+}
+
+// ---------------------------------------------------------------------------
+void OtaManager::confirmHealthyStop(const char* what) {
+    if (s_confirmed || !s_pending) return;
+    if (s_requireManualConfirm && strcmp(what, "sleep") != 0) {
+        _logOtaEvent("NOT_CONFIRMED");   // the previous firmware boots next
+        return;
+    }
+    Log.printf("[OTA] confirming before %s\n", what);
+    confirm();
 }
 
 // ---------------------------------------------------------------------------

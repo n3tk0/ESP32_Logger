@@ -228,7 +228,7 @@ bool SensorManager::loadAndInit(fs::FS& fs, const char* cfgPath) {
 
 // ---------------------------------------------------------------------------
 // True when at least one configured sensor is read by SlowSensorTask. Called
-// after loadAndInit()/reloadConfig() by the same caller, so the list is not
+// after loadAndInit() by the same caller, so the list is not
 // changing underneath it.
 bool SensorManager::hasBlocking() const {
     for (int i = 0; i < _count; i++)
@@ -240,6 +240,8 @@ bool SensorManager::hasBlocking() const {
 int SensorManager::tickFiltered(QueueHandle_t queue, uint32_t now, bool blocking) {
     int pushed = 0;
     uint32_t ms = millis();
+    // How long this tick may wait, in all, for room in the queue (below).
+    TickType_t waitLeft = pdMS_TO_TICKS(500);
 
     // Up to 24 metrics per sensor per tick. The fattest producer is a remote
     // node: nodecfg::MAX_METRICS (12) of its own, three battery metrics on an
@@ -256,14 +258,12 @@ int SensorManager::tickFiltered(QueueHandle_t queue, uint32_t now, bool blocking
     // loop by whichever of the two is ticking.
     static SensorReading readings[MAX_METRICS_PER_TICK];
 
-    // R14 / AUDIT 3.19 + 15.3: hold configMutex for the read iteration so
-    // a concurrent reloadConfig() can't _destroyAll() the sensor pointer
-    // array we're iterating. Reload acquires the same mutex with a longer
-    // timeout (see SensorManager::reloadConfig). Bounded 1 s take here —
-    // if reload is mid-flight we skip this tick rather than spin.
+    // R14 / AUDIT 3.19 + 15.3: hold configMutex for the read iteration.
+    // The other sensor task and the web task's settings saves take it too.
+    // Bounded 1 s take here: busy means this tick is skipped.
     MutexGuard sg(configMutex, pdMS_TO_TICKS(1000));
     if (configMutex && !sg.isLocked()) {
-        return 0;   // reload in flight; skip silently, retry next tick
+        return 0;   // busy; retry next tick
     }
 
     for (int i = 0; i < _count; i++) {
@@ -415,7 +415,17 @@ int SensorManager::tickFiltered(QueueHandle_t queue, uint32_t now, bool blocking
                 if (!readingIsBackfilled(readings[j].timestamp, now))
                     readingCache.put(readings[j]);
 
-                if (xQueueSend(queue, &readings[j], 0) != pdTRUE) {
+                // A full queue is usually just this loop being faster than
+                // ProcessingTask, which runs at a lower priority and gets no
+                // turn until this task blocks: after an outage a remote node
+                // hands over as many readings as the queue holds, and the
+                // sensors read right after it lost theirs. So let it run, for
+                // a bounded time, because configMutex is held here.
+                const TickType_t t0 = xTaskGetTickCount();
+                const bool sent = xQueueSend(queue, &readings[j], waitLeft) == pdTRUE;
+                const TickType_t waited = xTaskGetTickCount() - t0;
+                waitLeft = waited < waitLeft ? waitLeft - waited : 0;
+                if (!sent) {
                     dataLost("sensor queue full");
                 } else {
                     pushed++;
@@ -436,31 +446,13 @@ int SensorManager::tick(QueueHandle_t sensorQueue, uint32_t now) {
 }
 
 // ---------------------------------------------------------------------------
-bool SensorManager::reloadConfig(fs::FS& fs, const char* cfgPath) {
-    // R14 / AUDIT 3.19 + 15.3: writer-side companion of tickFiltered's
-    // 1 s read-side acquire. Longer timeout (8 s) covers SDS011/PMS5003
-    // blocking reads (~2 s each), I2C bus serialisation, and the worst-
-    // case SCD4x init delay (5.1 s). If we can't acquire, the existing
-    // sensor table stays valid; caller surfaces the failure to the user.
-    MutexGuard sg(configMutex, pdMS_TO_TICKS(8000));
-    if (configMutex && !sg.isLocked()) {
-        Log.println("[SensorManager] reloadConfig: configMutex timeout — aborted");
-        return false;
-    }
-    return loadAndInit(fs, cfgPath);
-}
-
-// ---------------------------------------------------------------------------
 uint32_t SensorManager::minReadIntervalMs() const {
-    // R28 follow-up (PR #106 Codex P1 + Gemini High): hold configMutex while
-    // iterating _sensors[]. SensorTask now re-reads this every loop iteration
-    // (audit row 10.1); without the lock a concurrent reloadConfig() can
-    // _destroyAll() the array mid-walk → UAF. Bounded 200 ms take — if reload
-    // is mid-flight return a safe default so SensorTask keeps ticking at 1 Hz
-    // until the next iteration.
+    // R28 follow-up (PR #106): hold configMutex while iterating _sensors[].
+    // Bounded 200 ms take; busy gives a safe default so SensorTask keeps
+    // ticking at 1 Hz until the next iteration.
     MutexGuard sg(configMutex, pdMS_TO_TICKS(200));
     if (configMutex && !sg.isLocked()) {
-        return 1000;   // reload in flight; safe fallback cadence
+        return 1000;
     }
 
     uint32_t minMs = 1000;  // default 1s if no sensors

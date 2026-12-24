@@ -49,6 +49,10 @@ concurrency regressions in milliseconds, leaving end-to-end / chaos testing
 | `test_heap_budget.cpp` | `src/core/HeapBudgetCore.h` — the heap budget: web replies up to the total, a waiting TLS job closes the door to new replies and gets its units once they drain, a forced one runs over the total until all are done |
 | `test_json_copy.cpp` | `src/utils/JsonCopy.h` — ArduinoJson keeps only a pointer to a const char array, and `jsonCopy()` makes the document keep its own copy, so a struct freed or rewritten before serializing does not change the reply |
 | `test_lazy_slots.cpp` | `src/core/LazySlots.h` — records made on first claim and kept: nothing allocated until one is claimed, a record out of use is handed out again before a new one is made, and the table stops at N |
+| `test_wifi_retry.cpp` | `src/utils/WifiRetry.h` — back from the fallback AP to the configured network: the wait, one attempt, a phone on the AP coming first, `millis()` rollover |
+| `test_datalog_rotation.cpp` | `src/storage/DatalogRotation.h` — a new file by day, week or month: rows written after midnight, the first write after a boot, no clock |
+| `test_platform_config_check.cpp` | `src/web/PlatformConfigCheck.h` — which documents `/save_platform` refuses |
+| `test_forecast_retry.cpp` | `src/modules/ForecastRetry.h` — the wait after failed forecast fetches |
 
 Fuzz targets (random-input property checks):
 

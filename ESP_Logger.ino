@@ -200,6 +200,8 @@ MqttExporter* g_mqttExporter = nullptr;  // for HA discovery + API access (exter
 #endif
 
 // Continuous-mode idle power management
+static bool     s_safeModeFromCrashes = false; // safe mode after a run of crashes
+
 static uint32_t g_contIdleMs       = 300000; // ms idle before reducing power (5 min)
 static uint8_t  g_contIdleCpuMhz   = 80;     // CPU MHz when idle (vs 160 when active)
 static bool     g_contModemSleep   = true;   // enable WiFi modem sleep when idle
@@ -241,13 +243,12 @@ static uint32_t g_hybridIdleStart = 0;       // millis() when STATE_IDLE began
 // Shuts down FreeRTOS tasks for continuous/hybrid before sleeping.
 // ============================================================================
 static void _doSleep() {
-    // Pillar 3.8 / AUDIT FC.1: do NOT auto-confirm pending OTA on sleep
-    // paths.  A buggy image that triggers fast-sleep-then-watchdog cycles
-    // would otherwise confirm itself instead of being rolled back.  The
-    // 90-s OtaManager::tick() in loop() is the ONLY auto-confirm path.
-    // Trade-off: legacy mode (sleep within ~2 s of wake) may never reach
-    // 90 s of uptime and so never confirms.  Users must either run >=90 s
-    // continuous mode at least once, or hit /api/ota/confirm manually.
+    // A new image that got as far as going to sleep in an orderly way is kept.
+    // The bootloader treats every boot of an unconfirmed image as its last
+    // chance, the wake from this sleep included, and a legacy or hybrid device
+    // is never up for the 90 s OtaManager::tick() waits: without this, every
+    // update of such a device would be undone at its first wake.
+    OtaManager::confirmHealthyStop("sleep");
 
     // Give platform tasks a chance to finish current work
     if (g_platformMode != PLATFORM_LEGACY && TaskManager::running) {
@@ -349,6 +350,10 @@ static PlatformMode _detectPlatformMode() {
     if (!cfs) return PLATFORM_LEGACY;
     File f = cfs->open("/platform_config.json", FILE_READ);
     if (!f) return PLATFORM_LEGACY;
+    // A file that is there but cannot be read is a broken setting, not a
+    // legacy device: legacy goes to deep sleep after two seconds, and the
+    // Collector would be gone from the network until somebody holds a button.
+    // Continuous keeps the web page up, where the file can be restored.
     // Use a filter so only the top-level "mode" key is parsed; the rest of
     // platform_config.json (sensors array, etc.) can be many KB and would
     // overflow a small document, returning NoMemory and silently falling back
@@ -357,7 +362,9 @@ static PlatformMode _detectPlatformMode() {
     filter["mode"] = true;
     JsonDocument  doc;
     if (deserializeJsonFile(doc, f, filter) != DeserializationError::Ok) {
-        f.close(); return PLATFORM_LEGACY;
+        f.close();
+        Log.println("[Setup] platform_config.json is unreadable - staying awake for the web page");
+        return PLATFORM_CONTINUOUS;
     }
     f.close();
     const char* mode = doc["mode"] | "legacy";
@@ -399,8 +406,10 @@ static void _logRestart() {
 static void _writeResetLog() {
     if (!activeFS) return;
     esp_reset_reason_t reason = esp_reset_reason();
-    // Only log notable resets (skip normal power-on and deep-sleep wake)
-    if (reason == ESP_RST_POWERON || reason == ESP_RST_DEEPSLEEP) return;
+    // Every boot but a wake from deep sleep, which is routine. A power-on is
+    // logged too: without it an unplugged Collector left only a gap in the
+    // boot numbers.
+    if (reason == ESP_RST_DEEPSLEEP) return;
 
     // The system clock survives a software reset, a panic and a watchdog
     // reset, so after one of those this is the real time of the boot (and,
@@ -410,6 +419,18 @@ static void _writeResetLog() {
     eventLogPrintf("boot#%u  reason=%s  at=%s", (unsigned)bootCount, _resetReasonStr(reason), at);
     DBGF("[WDT] Reset log entry: boot#%u reason=%s\n",
          (unsigned)bootCount, _resetReasonStr(reason));
+
+    // After a crash, the last lines before it (the panic report included) are
+    // in RTC memory, which the next power cut clears. Keep them in a file.
+    if (reason == ESP_RST_PANIC || reason == ESP_RST_INT_WDT ||
+        reason == ESP_RST_TASK_WDT || reason == ESP_RST_WDT) {
+        const char* tail = nullptr;
+        const size_t n = logRingPrevTail(&tail);
+        char head[64];
+        snprintf(head, sizeof(head), "=== before boot#%u, %s, %s ===",
+                 (unsigned)bootCount, _resetReasonStr(reason), at);
+        crashLogAppend(head, tail, n);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -543,7 +564,9 @@ static void _initPlatform() {
 
     // Publish HA MQTT discovery payloads (runs after sensors and exporters are loaded)
 #ifdef EXPORT_MQTT_ENABLED
-    if (g_mqttExporter) g_mqttExporter->publishHaDiscovery();
+    // Asked for here, published by ExportTask: a broker that does not answer
+    // must not hold up the boot.
+    if (g_mqttExporter) g_mqttExporter->requestHaDiscovery();
 #endif
 
     // Initialise AlertEngine — loads /alerts.json from LittleFS if present
@@ -609,7 +632,7 @@ void setup() {
     delay(100);
 
     // ── Restart circuit breaker (Pillar 3.7 / AUDIT FC.4) ─────────────────────
-    // If we've seen ≥3 non-graceful resets without a 60-s healthy uptime
+    // If we've seen ≥3 non-graceful resets without RESET_GUARD_HEALTHY_MS of uptime
     // between them, boot into SAFE_MODE: AP + web only, no sensor pipeline.
     {
         esp_reset_reason_t reason = esp_reset_reason();
@@ -627,8 +650,9 @@ void setup() {
             // Crash-style reset (WDT, PANIC, brownout, software). Count it.
             g_consecutiveResets++;
         }
-        if (g_consecutiveResets >= 3) {
+        if (g_consecutiveResets >= RESET_GUARD_MAX) {
             g_safeMode = true;
+            s_safeModeFromCrashes = true;
             Log.printf("\n[SafeMode] %u consecutive resets — entering "
                           "AP-only safe mode (sensor pipeline skipped)\n",
                           (unsigned)g_consecutiveResets);
@@ -767,7 +791,7 @@ void setup() {
     if (g_safeMode) {
         apModeTriggered          = true;
         onlineLoggerMode         = false;
-        config.network.wifiMode  = WIFIMODE_AP;
+        g_forceApMode            = true;
     }
 
     // First-run override: when no board profile is selected the device has no
@@ -782,7 +806,7 @@ void setup() {
     if (g_setupRequired) {
         apModeTriggered          = true;
         onlineLoggerMode         = false;
-        config.network.wifiMode  = WIFIMODE_AP;
+        g_forceApMode            = true;
     }
 
     // ── WiFi + Web Server ─────────────────────────────────────────────────────
@@ -812,7 +836,7 @@ void setup() {
 
         if (!onlineLoggerMode) flushLogBufferToFS();
 
-        if (config.network.wifiMode == WIFIMODE_CLIENT) {
+        if (!g_forceApMode && config.network.wifiMode == WIFIMODE_CLIENT) {
             if (!connectToWiFi()) { wifiFallbackToAP = true; startAPMode(); }
         } else {
             startAPMode();
@@ -952,7 +976,10 @@ void setup() {
                 // cold-boot branch and zeroes the counter regardless of
                 // ESP_RST_SW. Setting g_consecutiveResets=0 alone is
                 // insufficient — setup() would increment it on the SW reset.
-                g_resetMagic = 0;
+                if (!g_restartIsFault) {
+                    OtaManager::confirmHealthyStop("restart");
+                    g_resetMagic = 0;
+                }
                 _logRestart();
                 safeWiFiShutdown();
                 delay(100);
@@ -975,7 +1002,7 @@ void setup() {
         TaskManager::shutdown();
         DBGF("[Hybrid] Timer cycle done — sleeping %us\n", g_hybridSleepMs / 1000);
         Serial.flush();
-        // Pillar 3.8: no implicit OtaManager::confirm() before deep-sleep.
+        OtaManager::confirmHealthyStop("sleep");
         esp_deep_sleep_start();
         // unreachable — execution resumes from setup() after wakeup
     }
@@ -1056,16 +1083,31 @@ void loop() {
     heapWatchTick(millis());
 
     // ── Restart circuit breaker — clear counter after healthy uptime ──────────
-    // 60 s without a watchdog/panic = this image boots cleanly.  Reset the
+    // This long without a watchdog/panic = this image runs cleanly.  Reset the
     // counter so the NEXT crash starts the 3-reset window from scratch.
     // (Pillar 3.7 / AUDIT FC.4)
     {
         static bool s_resetCounterCleared = false;
-        if (!s_resetCounterCleared && millis() > 60000) {
+        if (!s_resetCounterCleared && millis() > RESET_GUARD_HEALTHY_MS) {
             g_consecutiveResets   = 0;
             s_resetCounterCleared = true;
         }
     }
+
+    // ── Out of safe mode by itself ────────────────────────────────────────────
+    // Only when a run of crashes put it there (not a filesystem that does not
+    // mount), and only with nobody connected who may be repairing it.
+    if (s_safeModeFromCrashes && !shouldRestart) {
+        static uint32_t s_safeIdleSince = 0;
+        if (WiFi.softAPgetStationNum() > 0) s_safeIdleSince = millis();
+        if (millis() - s_safeIdleSince >= SAFE_MODE_RETRY_MS) {
+            requestRestart("leaving safe mode");
+            restartTimer = millis();
+        }
+    }
+
+    // ── Back from the fallback access point to the configured network ─────────
+    tickWifiFallback(millis());
 
     // ── Serial WiFi provisioner (deploy.py [W] option) ────────────────────────
     // Non-blocking except during active wifi_scan (~2 s) and wifi_connect (≤20 s).
@@ -1240,16 +1282,18 @@ void loop() {
         trendStoreSave();
 #endif
 
-        // Pillar 3.8 / AUDIT FC.1: NEVER auto-confirm a PENDING_VERIFY OTA on
-        // the restart path — a buggy image that triggers watchdog resets
-        // would otherwise get itself confirmed instead of rolled back.  Only
-        // OtaManager::tick() (90-s deadline) may confirm.
+        // A restart somebody asked for (a settings save, the button) shows the
+        // new image works: keep it, or the bootloader would go back to the old
+        // one now. A restart by the software watchdog shows the opposite, so
+        // it leaves the image unconfirmed, and it counts towards safe mode.
         //
-        // User-initiated restart is not a crash → invalidate the safe-mode
-        // magic so the next boot zeroes the counter even though the reset
-        // reason will be ESP_RST_SW. Three rapid /restart presses must NOT
-        // trip safe-mode.
-        g_resetMagic = 0;
+        // For every other restart the magic is cleared, so the next boot
+        // zeroes the counter although the reset reason is ESP_RST_SW: three
+        // quick presses of Restart must not end in safe mode.
+        if (!g_restartIsFault) {
+            OtaManager::confirmHealthyStop("restart");
+            g_resetMagic = 0;
+        }
         _logRestart();
         safeWiFiShutdown();   // ← КЛЮЧОВО: изчиства WiFi преди рестарт
         delay(100);
@@ -1301,7 +1345,7 @@ void loop() {
         // recovering.
         char why[48];
         if (!TaskManager::checkHealth(why, sizeof(why)) && !shouldRestart) {
-            requestRestart(why); restartTimer = millis();
+            requestFaultRestart(why); restartTimer = millis();
         }
         delay(10);
         return;
@@ -1315,7 +1359,7 @@ void loop() {
         // 2000ms graceful-reboot window can actually elapse (see note above).
         char why[48];
         if (g_platformMode != PLATFORM_LEGACY && !TaskManager::checkHealth(why, sizeof(why)) && !shouldRestart) {
-            requestRestart(why); restartTimer = millis();
+            requestFaultRestart(why); restartTimer = millis();
         }
         delay(10);
         // Hybrid must fall through to the idle-sleep check at the bottom of loop().

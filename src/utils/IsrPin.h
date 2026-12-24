@@ -6,7 +6,7 @@
 // Solves the dangling-`this` use-after-free flagged in AUDIT 2.6, 23.2, 23.3:
 // every sensor plugin that calls `gpio_isr_handler_add(pin, _isr, this)` must
 // pair it with `gpio_isr_handler_remove(pin)` in its destructor; otherwise
-// SensorManager::reloadConfig() deletes the plugin and the next IRQ fires
+// SensorManager::_destroyAll() deletes the plugin and the next IRQ fires
 // the IRAM ISR on freed memory.
 //
 // Per REFACTORING_GUIDELINES Pillar 4.6, plugins MUST hold an `IsrPin` member

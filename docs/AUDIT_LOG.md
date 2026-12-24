@@ -1114,3 +1114,26 @@ string (`?csrf=`), which `CsrfToken::require()` reads regardless of body type.
 `modules/:id/enable`, `set_time`) moved to `postWithCsrf`; the PROGMEM failsafe
 recovery page's `fsClSave()` now fetches + appends the token so recovery still
 works under the new guards.
+
+## Collector review, December 2026
+
+A review of the Collector firmware and its build and deploy tools, checked
+against a device that had been up for five days. Host tests:
+`test_wifi_retry.cpp`, `test_datalog_rotation.cpp`,
+`test_platform_config_check.cpp`, `test_forecast_retry.cpp`.
+
+| # | Sev | Area | Issue | Resolution |
+|---|---|---|---|---|
+| D.1 | H | WiFi | One failed connect at boot (15 s) left the device on its AP until restarted. | Retry every 3 min with nobody on the AP. |
+| D.2 | H | OTA | Rollback never worked: the core marked each image valid before `setup()`. | `verifyRollbackLater()`; confirmed on a requested restart or sleep, not on a fault. |
+| D.3 | H | Safe mode | The crash counter was `RTC_DATA_ATTR`, reloaded from flash on every reset, so it was always 0. | `RTC_NOINIT_ATTR`; leaves safe mode by itself after 30 min. |
+| D.4 | H | `/save_platform` | Truncated, concurrent or failed saves could replace the config and still answer ok. | Temp file, checked whole, then renamed; real status codes. |
+| D.5 | H | Heap | Dips to 1.6 KB of free heap. Cause not proven; the WiFi driver's dynamic buffers are the guess. | Capped at 12 rx / 16 tx without PSRAM. To be judged by `heap.min` on the device. |
+| D.6 | H | Data log | Daily rotation skipped when rows were waiting at midnight. | The last row's time decides, not the file's. |
+| D.7 | H | WiFi test | The device stayed off its network after a test. | Returns to the configured network. |
+| D.8 | M | Diagnostics | Power-on boots and the log before a crash were not kept. | Every boot logged; `/crash_log.txt`. |
+| D.9 | M | Export | Alerts and discovery used the MQTT client from three tasks. | Only ExportTask does; the others queue. |
+| D.10 | M | Export | 4xx replies were retried for ever; failed webhooks and forecasts waited a full interval. | 4xx dropped (429 throttled); short retry. |
+| D.11 | M | Data log | Finished logs filled LittleFS. | Oldest removed below 64 KB free. SD is left alone. |
+| D.12 | M | JSON | Documents that ran out of memory were saved cut short. | `overflowed()` checked before each write. |
+| D.13 | L | Tools | `upload_www.py` deleted `/www` first and hid failures. | Runs the deploy tool's own steps. |

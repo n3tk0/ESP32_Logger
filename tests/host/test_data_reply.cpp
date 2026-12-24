@@ -22,7 +22,7 @@ static std::string expected(const DataReply& r, const SensorReading* a, size_t n
     char line[200];
     for (size_t i = 0; i < n; i++) {
         char v[16];
-        snprintf(v, sizeof(v), "%.4g", a[i].value);
+        snprintf(v, sizeof(v), "%.6g", a[i].value);
         snprintf(line, sizeof(line), "%s{\"ts\":%u,\"v\":%s,\"metric\":\"%s\",\"unit\":\"%s\"}",
                  i ? "," : "", (unsigned)a[i].timestamp, v, a[i].metric, a[i].unit);
         s += line;

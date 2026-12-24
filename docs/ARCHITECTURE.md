@@ -232,9 +232,6 @@ public:
     // Returns number of readings pushed to queue
     int tick(QueueHandle_t sensorQueue, uint32_t now);
 
-    // Reload config at runtime (web UI "save sensors")
-    bool reloadConfig(fs::FS& fs);
-
     int     count()          const;
     ISensor* get(int index);
     ISensor* getById(const char* id);
@@ -857,9 +854,8 @@ the number came from rather than hunting for a control that does not exist.
 | Method | Route | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/platform_config` | read | Raw `platform_config.json` |
-| POST | `/api/config/platform` | CSRF | Reload sensors + exporters from config |
 | POST | `/api/platform_reload` | CSRF | Trigger live reload + restart |
-| POST | `/save_platform` | CSRF | Write `platform_config.json` (streamed JSON body) |
+| POST | `/save_platform` | CSRF | Replace `platform_config.json` with a streamed JSON body, after checking that it arrived whole and is a configuration. Any refusal is a non-200 with `{"ok":false,"error":…}` and leaves the old file |
 | POST | `/save_device` | CSRF | Device name / id / storage view |
 | POST | `/save_hardware` | CSRF | Pin map / hardware config |
 | POST | `/save_network` | CSRF | Wi-Fi / AP / hostname |
@@ -869,8 +865,8 @@ the number came from rather than hunting for a control that does not exist.
 | POST | `/api/next-id` | CSRF | Generate a device id from the MAC |
 | POST | `/api/regen-id` | CSRF | Legacy alias of `/api/next-id` |
 | GET | `/export_settings` | read | Download all settings as JSON |
-| POST | `/import_settings` | CSRF | Restore settings from an uploaded JSON |
-| POST | `/api/mqtt/ha_discovery` | CSRF | Publish Home Assistant MQTT discovery |
+| POST | `/import_settings` | CSRF | Restore settings from an uploaded JSON (413 above 8 KB) |
+| POST | `/api/mqtt/ha_discovery` | CSRF | Ask ExportTask to publish Home Assistant MQTT discovery: 202 when queued, 409 with the MQTT export off |
 
 **Time**
 
@@ -1069,7 +1065,7 @@ Mutexes:
   fsMutex        serializes ALL filesystem writes (see below) — the single
                  most safety-critical lock in the firmware
   webDataMutex   ProcessingTask (write) ↔ WebTask (read) ring buffer
-  configMutex    Web /api/config/platform POST ↔ SensorTask reload
+  configMutex    config and sensor list: web saves ↔ SensorTask/SlowSensorTask
   wireMutex      ALL I2C buses (SensorManager reads ↔ /api/i2c_scan).
                  Deliberately one lock for both controllers rather than
                  one each: two buses really can run concurrently, but the

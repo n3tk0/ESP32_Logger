@@ -7,6 +7,11 @@
 #include "../setup.h"
 #include "../pipeline/DataPipeline.h"
 #include "../export/ExportManager.h"
+#include "../export/MqttExporter.h"
+
+#ifdef EXPORT_MQTT_ENABLED
+extern MqttExporter* g_mqttExporter;   // ESP_Logger.ino
+#endif
 
 // Every reading off exportQueue goes into ExportManager's latest-value table;
 // ExportManager::tick() sends to each exporter on its configured interval
@@ -55,6 +60,11 @@ void exportTaskFunc(void* /*param*/) {
                 exportManager.ingest(r);
             } while (++drained < 32 && xQueueReceive(exportQueue, &r, 0) == pdTRUE);
         }
+
+#ifdef EXPORT_MQTT_ENABLED
+        // Alerts and the Home Assistant discovery, left by other tasks.
+        if (g_mqttExporter) g_mqttExporter->service(millis());
+#endif
 
         // WHEN to send is configuration (export.defaults.interval_ms and the
         // per-exporter overrides), resolved by ExportManager — not this task.

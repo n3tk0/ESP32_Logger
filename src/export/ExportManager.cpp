@@ -79,10 +79,6 @@ bool ExportManager::loadAndInit(fs::FS& fs, const char* cfgPath) {
     }
 
     // ── Common defaults: export.defaults.{interval_ms, sensors} ───────────
-    // Written list-first, count-last: reloadConfig() runs on the web task
-    // while ExportTask may be reading these, and a reader that sees the old
-    // count against a half-copied list mis-filters at most one send. Nothing
-    // here is freed or resized, so there is no worse outcome than that.
     JsonObjectConst defs = exportCfg["defaults"].as<JsonObjectConst>();
     uint32_t defIv = defs["interval_ms"] | (uint32_t)EXPORT_FLUSH_INTERVAL_MS;
     if (defIv == 0)                     defIv = EXPORT_FLUSH_INTERVAL_MS;
@@ -210,6 +206,19 @@ uint32_t ExportManager::_sentByAll() const {
 // the reading immediately. Runs on ExportTask only (as does tick()), so the
 // table needs no lock.
 // ---------------------------------------------------------------------------
+bool ExportManager::latestUnit(const char* sensorId, const char* metric,
+                               char* out, size_t cap) const {
+    const LatestSlot* const latest = _latest;
+    for (int k = 0; latest && k < EXPORT_LATEST_SLOTS; k++) {
+        const LatestSlot& s = latest[k];
+        if (s.seq == 0 || strcmp(s.r.sensorId, sensorId) != 0 ||
+            strcmp(s.r.metric, metric) != 0) continue;
+        strlcpy(out, s.r.unit, cap);
+        return true;
+    }
+    return false;
+}
+
 void ExportManager::ingest(const SensorReading& r) {
     LatestSlot* const latest = _latest;   // null = no periodic exporter
     // Slots at or below `sentAll` have gone to every periodic exporter, so
@@ -698,9 +707,4 @@ void ExportManager::_throttle(int idx, IExporter* exp) {
     if ((int32_t)(until - _nextDueMs[idx]) > 0) _nextDueMs[idx] = until;
     Log.printf("[ExportManager] '%s' rate-limited, next send in %lus\n",
                   exp->getName(), (unsigned long)(wait / 1000));
-}
-
-// ---------------------------------------------------------------------------
-bool ExportManager::reloadConfig(fs::FS& fs, const char* cfgPath) {
-    return loadAndInit(fs, cfgPath);
 }

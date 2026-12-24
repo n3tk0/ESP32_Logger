@@ -57,6 +57,7 @@ on:
       - 'tools/app_slot.py'
       - 'tools/remote_ota.py'
       - 'tools/deploy_core.py'
+      - 'tools/upload_www.py'
       - 'platformio.ini'
       - 'boards/**'
   pull_request:
@@ -106,6 +107,7 @@ on:
       - 'tools/app_slot.py'
       - 'tools/remote_ota.py'
       - 'tools/deploy_core.py'
+      - 'tools/upload_www.py'
       - 'platformio.ini'
       - 'boards/**'
   workflow_dispatch:
