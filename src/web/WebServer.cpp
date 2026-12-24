@@ -2908,6 +2908,7 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
         struct PcfgCtx {
             File        f;
             size_t      got   = 0;
+            size_t      total = 0;
             int         code  = 0;          // 0 while all is well, else the HTTP status
             const char* err   = nullptr;
             bool        owner = false;      // holds s_pcfgBusy and the tmp file
@@ -2929,7 +2930,7 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
             }
 
             // The whole body is in the tmp file: check it, then put it in place.
-            void commit(size_t total) {
+            void commit() {
                 MutexGuard g(fsMutex, pdMS_TO_TICKS(2000));
                 if (fsMutex && !g.isLocked()) return fail(503, "busy");
                 f.close();
@@ -2964,14 +2965,19 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
 
         server.on("/save_platform", HTTP_POST,
             [](AsyncWebServerRequest *r) {
-                // Everything was checked and written in the body callback; this
-                // sends the one answer. No context: a request without a body.
+                // The body callback wrote the tmp file. This puts it in place
+                // and sends the one answer. No context: a request without a
+                // body. Over the rate limit: ~PcfgCtx() drops the tmp file.
                 PcfgCtx* ctx = static_cast<PcfgCtx*>(r->_tempObject);
                 if (!ctx) {
                     r->send(400, "application/json", "{\"ok\":false,\"error\":\"no data\"}");
                     return;
                 }
                 r->_tempObject = nullptr;
+                if (!ctx->code) {
+                    if (rateLimit429(r)) { delete ctx; return; }
+                    ctx->commit();
+                }
                 const bool        saved = ctx->saved;
                 const int         code  = ctx->code ? ctx->code : 500;
                 const char* const err   = ctx->err ? ctx->err : "not saved";
@@ -2991,6 +2997,7 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                 if (index == 0) {
                     PcfgCtx* ctx = new (std::nothrow) PcfgCtx();
                     if (!ctx) return;       // answered as "no data"
+                    ctx->total = total;
                     r->_tempObject = ctx;
                     r->onDisconnect([r]() {
                         delete static_cast<PcfgCtx*>(r->_tempObject);
@@ -3000,7 +3007,6 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                     // changes nothing at all. The non-sending checks: the
                     // request handler above owns the single response.
                     if (!CsrfToken::valid(r))      { ctx->fail(403, "csrf"); return; }
-                    if (!RateLimiter::allow())     { ctx->fail(429, "rate_limited"); return; }
                     if (!configFs())               { ctx->fail(503, "no fs"); return; }
                     if (total > JSON_FILE_MAX)     { ctx->fail(413, "too large"); return; }
                     if (s_pcfgBusy)                { ctx->fail(409, "another save is running"); return; }
@@ -3021,7 +3027,6 @@ server.on("/save_hardware", HTTP_POST, h_post_save_hardware);
                     }
                 }
                 ctx->got += len;
-                if (index + len >= total) ctx->commit(total);
             }
         );
     }
