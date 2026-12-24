@@ -469,14 +469,10 @@ with sync_playwright() as pw:
     pg.close()
     dev = Device()
     pg, dev = opened("alerts", dev)
-
-    def slow_sensors(_rq, _q):
-        time.sleep(0.6)
-        return 200, SENSORS
-    dev.over["/api/sensors"] = slow_sensors
-    pg.wait_for_timeout(5200)                # past the page's own cache of the list
-    pg.evaluate("document.querySelector('.alert-rule[data-id=r1] [data-click=alEditRule]').click()")
-    early = disabled(pg, "#rule-save")
+    # Read in the same breath as the click: the list's answer cannot come between.
+    early = pg.evaluate("""() => {
+      document.querySelector('.alert-rule[data-id=r1] [data-click=alEditRule]').click();
+      return document.getElementById('rule-save').disabled; }""")
     pg.wait_for_timeout(1200)
     check(early and not disabled(pg, "#rule-save"), "a rule cannot be saved before the sensor list is in")
     pg.close()
