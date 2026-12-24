@@ -11,6 +11,13 @@
 - [Added] Data log page: a "Reset columns" button rebuilds the column list from the sensors enabled now, dropping columns of removed or renamed sensors (applied on Save; the log starts a new file).
 - [Changed] "Create & Switch" with Timestamp in filename now names the file by the device's clock (NTP or RTC) instead of the time since boot when there is no DS1302.
 - [Changed] Change log rewritten: the 4.2 - 4.7 intermediate releases are now documented, and 4.0 - 4.1 are summarised under v4.0.0.
+- [Changed] Kindle without a connection to the Collector: the last readings stay on the page in grey, under a black strip with the time they are from, instead of giving way to a notice. The first fetch that fails is tried again after four seconds.
+- [Changed] Kindle: a sensor that goes quiet keeps its place, with its age after the caption from 30 minutes and a dash instead of the number from 3 hours. A sensor on a slow interval no longer disappears between two readings.
+- [Fixed] Kindle browser page: it no longer stays on the browser's error page after the Collector restarts; it keeps the last page, says there is no connection and reloads when the Collector answers.
+- [Fixed] Kindle settings: opened right after a restart, the page could show the built-in places and one Save would overwrite yours; it now waits for the stored ones, and nothing is saved when memory runs out half way.
+- [Fixed] Kindle panel: the calendar and the day's range turn over at midnight without waiting for the next forecast; leftovers of the notice in landscape and a missing forecast drawn as a huge number are gone.
+- [Added] Kindle panel: the tap menu and the status line follow the dashboard's language; the status line says when the Kindle is charging and shows a low battery on a black plate.
+- [Changed] Kindle settings: the preview shows the live readings in the dashboard's own language and stays in view while you change settings, on a phone too.
 
 ## v5.0.0 - Kindle Display, remote nodes and firmware optimisation
 - [Added] Kindle e-ink display: the Collector serves a dashboard to a jailbroken Kindle (KUAL extension), rendered either as a browser page or natively on the panel through FBInk with the same design.

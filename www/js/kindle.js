@@ -200,7 +200,7 @@ function kdSetSensor(id, value, dflt) {
   if (value && !have) {
     var o = document.createElement("option");
     o.value = value;
-    o.textContent = kdSensorLabel(value) + " (not reporting)";
+    o.textContent = kdSensorLabel(value) + " " + kdI18n("notReporting");
     el.appendChild(o);
   }
   el.value = value;
@@ -241,18 +241,14 @@ var kdLoaded  = false;
 
 // The grey levels, in the firmware's order. Named here rather than derived
 // from the hex, because "#777" is not a word anybody wants in a dropdown.
-var KD_INK_NAME = ["Black", "Dark grey", "Mid grey", "Light grey"];
+var KD_INK_NAME = ["ruleInk3", "ruleInk2", "ruleInk1", "ruleInk0"];   // kindle.* keys
 
 // What each place is FOR, in the reader's terms. The firmware sends the keys
 // and the roles; the wording is the form's own business.
 var KD_SLOT_TEXT = {
-  hero: ["Headline", "The largest number on the page."],
-  big:  ["Beside it", "Shares the headline's baseline, after a slash. Usually the humidity of the same air."],
-  g1:   ["First", ""], g2: ["Second", ""], g3: ["Third", ""],
-  g4:   ["Fourth", ""], g5: ["Fifth", ""], g6: ["Sixth", ""],
-  in1:  ["First", "Set much larger than the other two and drawn with no caption — the heading above it already names the room."],
-  in2:  ["Second", ""],
-  in3:  ["Third", "Leave it empty for a row of two."]
+  hero: ["slotHero", "slotHeroHint"], big: ["slotBig", "slotBigHint"],
+  g1: ["slot1"], g2: ["slot2"], g3: ["slot3"], g4: ["slot4"], g5: ["slot5"], g6: ["slot6"],
+  in1: ["slot1", "slotIn1Hint"], in2: ["slot2"], in3: ["slot3", "slotIn3Hint"]
 };
 
 // ── Example readings, for the preview ───────────────────────────────────────
@@ -277,6 +273,7 @@ var KD_METRIC = {
   humidity_amb:{ d:0, u:"%" },     dew_point:{ d:1, u:"°" },
   pressure:{ d:0, u:"" },          aqi:{ d:0, u:"" },
   co2:{ d:0, u:"ppm" },            eco2:{ d:0, u:"ppm" },
+  iaq:{ d:0, u:"" },               tvoc_est:{ d:0, u:"ppb" },
   tvoc:{ d:0, u:"ppb" },           pm1:{ d:0, u:"µg/m³" },
   pm25:{ d:0, u:"µg/m³" },         pm4:{ d:0, u:"µg/m³" },
   pm10:{ d:0, u:"µg/m³" },         lux:{ d:0, u:"lx" },
@@ -354,6 +351,14 @@ function kdPvInk(n) {
   return ["#000000","#444444","#777777","#aaaaaa"][n] || "#000000";
 }
 
+// The page's own words in the language it is set to — not this form's. "As
+// built" is whatever the collector said it resolves to.
+var kdLangBuilt = 0;
+function kdPvW(en, bg) {
+  var l = kdVal("kd-lang", "0") | 0;
+  return (l || kdLangBuilt) === 2 ? bg : en;
+}
+
 // Inside a place set white on black (kdPvPlate), every string is white.
 var kdPvInvOn = false;
 function kdT(x, y, size, text, o) {
@@ -404,9 +409,35 @@ function kdRl(x, y, w, h, soft) {
          wt + "px " + st + " " + col + "'></u>";
 }
 
+// The newest reading of each sensor and metric, from /api/latest: what the
+// panel would print, so the preview prints it too. A place nothing has reported
+// for keeps its example.
+var kdLive = {};
+function kdLiveLoad() {
+  return fetchWithTimeout("/api/latest", {}, 15000)
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) {
+      if (!d || !d.items) return;
+      kdLive = {};
+      d.items.forEach(function (it) {
+        if (typeof it.value === "number" && isFinite(it.value))
+          kdLive[it.id + "|" + it.metric] = it.value;
+      });
+      if (!kdLoaded) return;
+      kdRenderZones();
+      kdRenderPreview();
+    })
+    .catch(function () { /* the examples stay */ });
+}
+
 function kdPvValue(z) {
   if (!z.sensor || !z.metric) return "";
-  var v = KD_SAMPLE[z.metric];
+  var live = kdLive[z.sensor + "|" + z.metric];
+  // The raw humidity is drawn corrected for the box's own heat when the sensor
+  // sends that too — kdLastOffer().
+  if (z.metric === "humidity" && kdLive[z.sensor + "|humidity_amb"] !== undefined)
+    live = kdLive[z.sensor + "|humidity_amb"];
+  var v = live !== undefined ? String(live) : KD_SAMPLE[z.metric];
   if (v === undefined) return "42";
   // Pressure is re-united here rather than re-formatted: the unit it is shown
   // in decides both the number and its decimals, exactly as the firmware does.
@@ -421,7 +452,8 @@ function kdPvValue(z) {
   // The decimals control predates the places and still wins for temperatures,
   // which is what the firmware does with it — and only for those.
   if (z.metric === "temperature") dec = kdVal("kd-dec", "1") | 0;
-  return parseFloat(v).toFixed(dec > 3 ? 3 : dec);
+  // No "-0.0": see kdTrimNegZero().
+  return parseFloat(v).toFixed(dec > 3 ? 3 : dec).replace(/^-(0(\.0+)?)$/, "$1");
 }
 function kdPvUnit(z) {
   if (!(z.flags & kdFlags.unit) || !z.metric) return "";
@@ -441,7 +473,8 @@ function kdPvFigAdvance(t) {
 }
 function kdPvClock() { return (kdVal("kd-time","0") | 0) === 2 ? "5:40pm" : "17:40"; }
 function kdPvDate() {
-  return ["27 august","august 27","27.08.2026","2026-08-27"][kdVal("kd-date","0") | 0];
+  return [kdPvW("27 august", "27 август"), kdPvW("august 27", "август 27"),
+          "27.08.2026", "2026-08-27"][kdVal("kd-date","0") | 0];
 }
 
 // ── Where everything goes: src/web/KindleFlow.h, again ─────────────────────
@@ -464,7 +497,7 @@ var KDF = {
   FOOT_Y:764, WEEK_H:88, FC_H:124, TOP_Y:20, CHART_ABOVE:26, CHART_BELOW:24,
   CHART_MIN:220, TOP_MIN:262, TOP_GROWN:386, COL_L:270, COL_R:252, CL_Y:26,
   HERO_Y:38, CELL_PAD:6, IN_CAP_W:66, GRID_GAP:6, FIG_SIZE:620, BIG_MIN:28, HERO_MIN:40,
-  GROW_MAX:1180, GROW_CLOCK:1146, GROW_BIG:1090, GROW_SUB:1120,
+  GROW_MAX:1180, GROW_CLOCK:1146, GROW_BIG:1090, GROW_SUB:1120, SUB_MIN:14,
   LAND_FOOT_Y:564, LAND_X1:782, LAND_COL:300, LAND_SEP:328, LAND_CLOCK:840,
   LAND_ROW_W:77, IN_H:102, LAND_GROW_MIN:640, OL_PITCH:92, BIG_SZ:52,
   WALL_X1:582, WALL_W:564, WALL_COL:352, WALL_SEP:376, WALL_RX:394, WALL_LAB:22,
@@ -502,9 +535,9 @@ function kdFlowMinDigits(metric, unit) {
   if (["humidity","humidity_amb","soil_moisture","battery_percent",
        "wind_direction"].indexOf(metric) >= 0) return 3;
   if (metric === "pressure") return unit === "mmHg" ? 3 : (unit === "inHg" ? 2 : 4);
-  if (["co2","eco2","tvoc"].indexOf(metric) >= 0) return 4;
+  if (["co2","eco2","tvoc","tvoc_est"].indexOf(metric) >= 0) return 4;
   if (metric === "lux") return 5;
-  if (["aqi","pm1","pm25","pm4","pm10","battery_days"].indexOf(metric) >= 0) return 3;
+  if (["aqi","iaq","pm1","pm25","pm4","pm10","battery_days"].indexOf(metric) >= 0) return 3;
   if (["rain","rain_rate","rain_total","wind","wind_speed","flow_rate",
        "uva","uvb"].indexOf(metric) >= 0) return 2;
   return 0;
@@ -580,7 +613,7 @@ function kdFlowType(g, f) {
   f.bigSz   = kdScaleG(K.BIG_SZ, Math.min(g, K.GROW_BIG));
   f.headGap = kdScaleG(8, g);
   f.slashW  = kdScaleG(22, g);
-  f.subSz   = kdScaleG(17, Math.min(g, K.GROW_SUB));
+  f.subSz   = Math.max(K.SUB_MIN, kdScaleG(17, Math.min(g, K.GROW_SUB)));
 }
 
 function kdFlowClockSizes(gc, f) {
@@ -639,12 +672,13 @@ function kdFlowGrid(inp, gridTop, bot, f, only) {
           v = Math.min(v, kdQ(cellW * 1000, inp.gridAdv[at] || 1000));
         }
       }
+      var vw = v;
       v = Math.min(v, cap);
       if (r === rMin && !only) {
         var floorV = rows[0] >= 3 ? 27 : 34;
-        v = Math.max(v, Math.min(floorV, pitch - f.labSz - 4 - K.GRID_GAP));
+        v = Math.max(v, Math.min(floorV, pitch - f.labSz - 4 - K.GRID_GAP, kdQ(vw * 112, 100)));
       }
-      if (v >= best) { best = v; bestR = r; }
+      if (v > best || (v === best && n % r === 0 && (r < n || n <= 3))) { best = v; bestR = r; }
     }
     f.gridRows = kdFlowSplit(n, bestR);
     f.gridValSz = Math.max(kdQ(best * kdPct(inp.outPct), 100), 10);
@@ -1180,7 +1214,7 @@ function kdRenderPreview() {
                kdPvUnit(z), { ink:"#444444", bold:unitB });
     }
   }
-  var sub = "-2.4 to 15.3°  ·  3 min";
+  var sub = kdPvW("-2.4 to 15.3°  ·  3 min", "-2.4 до 15.3°  ·  3 мин");
   if (show & 0x0008) {
     h += kdT(lone ? X + Math.max(0, kdQ(HW - kdTw(sub, L.subSz), 2)) : X,
              L.subY, L.subSz, sub, { ink:capInk });
@@ -1315,7 +1349,7 @@ function kdRenderPreview() {
   // ── The chart: under the readings upright, beside them on its side ──
   if (L.rule2W > 0) h += kdRl(L.rule2X, L.rule2Y, L.rule2W, 1);
   if (L.chart) {
-    h += kdT(L.labChartX, L.rule2Y + 6, L.labSz, "24 HOURS", { ink:"#777777", bold:capB });
+    h += kdT(L.labChartX, L.rule2Y + 6, L.labSz, kdPvW("LAST 24 HOURS", "ПОСЛЕДНИТЕ 24 ЧАСА"), { ink:"#777777", bold:capB });
     h += kdBox(L.grX, L.grY, L.grW, L.grH, "kd-pl");
     for (i = 1; i < 4; i++) h += kdBox(L.grX, L.grY + Math.round(i * L.grH / 4), L.grW, 1, "kd-rl soft");
     h += "<svg style='left:" + L.grX + "px;top:" + L.grY +
@@ -1328,7 +1362,7 @@ function kdRenderPreview() {
     // The key names the line the reader chose, as /kindle/data does.
     var ca = +kdVal("kd-cha", "0"), cz = kdZones[KD_CHART_PLACES[ca - 1]] || {};
     h += kdT(L.grX, L.grY + L.grH + 2, 15,
-             (ca && cz.sensor && cz.metric) ? (cz.label || cz.shown || cz.metric) : "outside mean",
+             (ca && cz.sensor && cz.metric) ? (cz.label || cz.shown || cz.metric) : kdPvW("outside mean", "средно навън"),
              { ink:"#444444" });
   }
 
@@ -1345,14 +1379,15 @@ function kdRenderPreview() {
     var olT = ["21:00","00:00","03:00","06:00","09:00"], olV = ["6°","4°","3°","5°","9°"];
     if (!L.wall) h += kdRl(18, fy + 0, RW, 1);
     // The wall page has no heading: the condition word stands in its place.
-    if (!L.wall) h += kdT(L.labFcX, L.labFcY, 14, "FORECAST", { ink:capInk, bold:capB });
+    if (!L.wall) h += kdT(L.labFcX, L.labFcY, 14, kdPvW("FORECAST", "ПРОГНОЗА"), { ink:capInk, bold:capB });
+    var sky = kdPvW("Showers", "Превалявания"), kmh = kdPvW("km/h", "км/ч");
     var isz = L.wall ? KDF.WALL_FC_ICON : 52;
     h += kdBox(L.fcIconX, L.fcIconY, isz, isz, "kd-pl");
-    var fsz = L.fcTextW ? Math.min(L.fcTextSz, kdQ(L.fcTextW * 1000, kdAdvanceMille("Showers")))
+    var fsz = L.fcTextW ? Math.min(L.fcTextSz, kdQ(L.fcTextW * 1000, kdAdvanceMille(sky)))
                         : L.fcTextSz;
     // Centred over the forecast's column on the wall page.
-    h += kdT(L.wall ? L.fcTextX + Math.max(0, kdQ(L.fcTextW - kdTw("Showers", fsz), 2)) : L.fcTextX,
-             L.fcTextY + kdQ(L.fcTextSz - fsz, 2), fsz, "Showers",
+    h += kdT(L.wall ? L.fcTextX + Math.max(0, kdQ(L.fcTextW - kdTw(sky, fsz), 2)) : L.fcTextX,
+             L.fcTextY + kdQ(L.fcTextSz - fsz, 2), fsz, sky,
              { bold:L.wall || !!(bold & 0x0040) });
     // The wall page sets the high and low by what they print: kdWallFcFit().
     var tsz = L.fcTempSz;
@@ -1362,11 +1397,12 @@ function kdRenderPreview() {
     }
     h += kdT(L.fcTempX, L.fcTempY, tsz, "14°/3°", { bold:true });
     if (L.wall) {
-      ["wind", "23 km/h", "8 min"].forEach(function (t, k) {
+      [kdPvW("wind", "вятър"), "23 " + kmh, kdPvW("8 min", "8 мин")].forEach(function (t, k) {
         h += kdT(L.fcWindX, L.fcWindY + k * kdQ(L.fcWindSz * 4, 3), L.fcWindSz, t, { ink:"#444444" });
       });
     } else {
-      h += kdT(L.fcWindX, L.fcWindY, L.fcWindSz, "wind 23 km/h · 8 min", { ink:"#444444" });
+      h += kdT(L.fcWindX, L.fcWindY, L.fcWindSz,
+               kdPvW("wind", "вятър") + " 23 " + kmh + " · " + kdPvW("8 min", "8 мин"), { ink:"#444444" });
     }
     for (i = 0; i < L.olN; i++) {
       var ox = L.olX[i];
@@ -1393,7 +1429,7 @@ function kdRenderPreview() {
       var ft = L.wkHdgY, fh = L.wkY + 58 - L.wkHdgY;
       // Tomorrow onwards, so no day is marked as today; the weekend darker,
       // as in the calendar (WF<i>_WE).
-      var fn = ["FR","SA","SU","MO","TU","WE","TH"], fv = ["14°","12°","9°","11°","15°","17°","16°"];
+      var fn = kdPvW("FR|SA|SU|MO|TU|WE|TH", "ПТ|СБ|НД|ПН|ВТ|СР|ЧТ").split("|"), fv = ["14°","12°","9°","11°","15°","17°","16°"];
       for (i = 0; i < 7; i++) {
         var fx = wx + i * wc, fwe = i === 1 || i === 2;
         if (wst === 0) h += kdBox(fx, ft, wc, fh, fwe ? "kd-wk we" : "kd-wk");
@@ -1406,8 +1442,8 @@ function kdRenderPreview() {
                  { bold:!!(bold & 0x0080) });
       }
     } else {
-      h += kdT(wx, L.wkHdgY, 15, "august", { ink:"#777777", bold:capB });
-      var nm = ["MO","TU","WE","TH","FR","SA","SU"], dy = [24,25,26,27,28,29,30];
+      h += kdT(wx, L.wkHdgY, 15, kdPvW("AUGUST", "АВГУСТ"), { ink:"#777777", bold:capB });
+      var nm = kdPvW("MO|TU|WE|TH|FR|SA|SU", "ПН|ВТ|СР|ЧТ|ПТ|СБ|НД").split("|"), dy = [24,25,26,27,28,29,30];
       for (i = 0; i < 7; i++) {
         var today = i === 3, we = i >= 5;
         var inv = today && wst !== 3;
@@ -1429,7 +1465,7 @@ function kdRenderPreview() {
 
   // ── The footer, and the status line the FBInk panel draws ──
   h += kdRl(18, L.footY, RW, 1);
-  h += kdT(18, L.footY + 8, 15, "measured on site", { ink:"#545c68" });
+  h += kdT(18, L.footY + 8, 15, kdPvW("Measured on site", "Измерено на място"), { ink:"#545c68" });
   // The wall page's reader WiFi, left of the status line: draw_wifi().
   if (L.wall) {
     // At the panel's STAT_SZ, 15: bars 3 px wide, 2 apart, on the baseline.
@@ -1462,14 +1498,14 @@ function kdRenderPreview() {
   }
 
   el.innerHTML = h;
-  kdPvW = L.pageW; kdPvH = L.pageH;
+  kdPvWd = L.pageW; kdPvH = L.pageH;
   kdFitPreview();
 }
 
 // The panel is drawn at its real size and scaled as one block, so every
 // coordinate above is the coordinate the layout file carries. 600 x 800
 // upright, 800 x 600 on its side; 180° is drawn upright, the same page.
-var kdPvW = 600, kdPvH = 800;
+var kdPvWd = 600, kdPvH = 800;
 function kdFitPreview() {
   var scaler = document.getElementById("kd-pv-scaler");
   var panel = document.getElementById("kd-panel");
@@ -1477,11 +1513,15 @@ function kdFitPreview() {
   // clientWidth includes the stage's padding on both sides.
   var avail = scaler.parentElement.clientWidth - 28;
   if (avail <= 0) return;
-  var k = Math.min(1, avail / kdPvW);
-  panel.style.width = kdPvW + "px";
+  var k = Math.min(1, avail / kdPvWd);
+  // One column: the panel stays on screen above the form it is changing, so
+  // it may not take more than its share of the height — see style.css.
+  if (window.matchMedia && matchMedia("(max-width:1099px) and (min-height:500px)").matches)
+    k = Math.min(k, Math.round(window.innerHeight * 0.4) / kdPvH);
+  panel.style.width = kdPvWd + "px";
   panel.style.height = kdPvH + "px";
   panel.style.transform = "scale(" + k + ")";
-  scaler.style.width = Math.round(kdPvW * k) + "px";
+  scaler.style.width = Math.round(kdPvWd * k) + "px";
   scaler.style.height = Math.round(kdPvH * k) + "px";
 }
 
@@ -1545,18 +1585,18 @@ function kdZoneSummary(d) {
       var s = kdSlot(d.slots[i]);
       if (s.sensor && s.metric) n++;
     }
-    return n + " of " + d.slots.length + " filled";
+    return kdEsc(kdI18n("nFilled", { n: n, total: d.slots.length }));
   }
   return "";
 }
 
 function kdHeadingField(which) {
   return "<div class='field' style='max-width:280px'>" +
-    "<label class='field-label'>Heading on the page</label>" +
+    "<label class='field-label'>" + kdEsc(kdI18n("headingField")) + "</label>" +
     "<input class='input' maxlength='16' placeholder='" + kdEsc(kdGroupPh[which]) +
       "' value='" + kdEsc(kdGroups[which] || "") + "' data-change='kindleGroupEdit'" +
       " data-args='[\"" + which + "\"]'>" +
-    "<p class='hint'>Leave it blank for the built-in wording.</p></div>";
+    "<p class='hint'>" + kdEsc(kdI18n("headingHint")) + "</p></div>";
 }
 
 // One place: which sensor, which reading, what to call it, and how it is drawn.
@@ -1567,14 +1607,15 @@ function kdHeadingField(which) {
 // humidity, because that is what it measures, and a BME688 offers AQI because
 // it has one.
 function kdSlotEditor(key) {
-  var z = kdSlot(key), text = KD_SLOT_TEXT[key] || [key, ""];
+  var z = kdSlot(key), text = (KD_SLOT_TEXT[key] || []).map(function (k) { return kdI18n(k); });
+  if (!text.length) text = [key];
 
   // The sensor this place names may not be among the configured ones — a node
   // that has been removed, or a layout restored from another device. Kept as an
   // option rather than silently reassigned: dropping it would rewrite the
   // reader's page on their behalf just because a sensor was offline.
   var sensorOpts = "<option value=''" + (z.sensor ? "" : " selected") +
-                   ">&mdash; empty &mdash;</option>";
+                   ">&mdash; " + kdEsc(kdI18n("zoneEmpty")) + " &mdash;</option>";
   var known = false;
   for (var j = 0; j < kdSensors.length; j++) {
     var sel = kdSensors[j].id === z.sensor;
@@ -1585,7 +1626,7 @@ function kdSlotEditor(key) {
   }
   if (!known && z.sensor) {
     sensorOpts += "<option value='" + kdEsc(z.sensor) + "' selected>" +
-                  kdEsc(z.sensor) + " (not configured)</option>";
+                  kdEsc(z.sensor + " " + kdI18n("notConfigured")) + "</option>";
   }
 
   var metrics = kdMetricsFor(z.sensor), metricOpts = "", mKnown = false;
@@ -1597,7 +1638,7 @@ function kdSlotEditor(key) {
   }
   if (!mKnown && z.metric) {
     metricOpts = "<option value='" + kdEsc(z.metric) + "' selected>" +
-                 kdEsc(z.metric) + " (not reported)</option>" + metricOpts;
+                 kdEsc(z.metric + " " + kdI18n("notReported")) + "</option>" + metricOpts;
   }
 
   var empty = !z.sensor || !z.metric;
@@ -1610,23 +1651,23 @@ function kdSlotEditor(key) {
                kdEsc(kdPvValue(z) + kdPvUnit(z)) + "</span>") +
       "<span style='flex:1'></span>" +
       (empty ? "" : "<button class='btn sm' data-click='kindleSlotClear' data-args='[\"" +
-                    key + "\"]'><span data-icon='trash'></span> Empty it</button>") +
+                    key + "\"]'><span data-icon='trash'></span> " + kdEsc(kdI18n("emptyIt")) + "</button>") +
     "</div>" +
     (text[1] ? "<p class='hint' style='margin:0 0 8px'>" + kdEsc(text[1]) + "</p>" : "") +
     "<div class='kd-fields'>" +
-      "<div class='field'><label class='field-label'>Sensor</label>" +
+      "<div class='field'><label class='field-label'>" + kdEsc(kdI18n("fSensor")) + "</label>" +
         "<select class='input' data-change='kindleSlotEdit' data-args='[\"" + key +
         "\",\"sensor\"]'>" + sensorOpts + "</select></div>" +
-      "<div class='field'><label class='field-label'>Reading</label>" +
+      "<div class='field'><label class='field-label'>" + kdEsc(kdI18n("fReading")) + "</label>" +
         "<select class='input' data-change='kindleSlotEdit' data-args='[\"" + key +
         "\",\"metric\"]'>" + metricOpts + "</select></div>" +
-      "<div class='field'><label class='field-label'>Caption</label>" +
+      "<div class='field'><label class='field-label'>" + kdEsc(kdI18n("fCaption")) + "</label>" +
         "<input class='input' maxlength='16' placeholder='" + kdEsc(z.shown || "") +
         "' value='" + kdEsc(z.label || "") + "' data-change='kindleSlotEdit'" +
         " data-args='[\"" + key + "\",\"label\"]'></div>" +
-      "<div class='field'><label class='field-label'>Decimals</label>" +
+      "<div class='field'><label class='field-label'>" + kdEsc(kdI18n("fDecimals")) + "</label>" +
         kdDecimalSelect(key, z.decimals) + "</div>" +
-      "<div class='field'><label class='field-label'>Ink</label>" +
+      "<div class='field'><label class='field-label'>" + kdEsc(kdI18n("fInk")) + "</label>" +
         kdInkSelect(key, z.ink | 0) + "</div>" +
     "</div>" +
     "<div class='kd-flags'>" +
@@ -1645,7 +1686,7 @@ function kdSlotEditor(key) {
 function kdDecimalSelect(key, dec) {
   var html = "<select class='input' data-change='kindleSlotEdit' data-args='[\"" +
              key + "\",\"decimals\"]'><option value='" + kdAutoDec + "'" +
-             (dec === kdAutoDec ? " selected" : "") + ">Automatic</option>";
+             (dec === kdAutoDec ? " selected" : "") + ">" + kdEsc(kdI18n("decAuto")) + "</option>";
   for (var d = 0; d <= 3; d++) {
     html += "<option value='" + d + "'" + (dec === d ? " selected" : "") + ">" + d + "</option>";
   }
@@ -1661,7 +1702,7 @@ function kdInkSelect(key, ink) {
   var n = kdInks.length ? kdInks.length : KD_INK_NAME.length;
   for (var i = 0; i < n; i++) {
     html += "<option value='" + i + "'" + (ink === i ? " selected" : "") + ">" +
-            kdEsc(KD_INK_NAME[i] || ("Level " + i)) + "</option>";
+            kdEsc(KD_INK_NAME[i] ? kdI18n(KD_INK_NAME[i]) : String(i)) + "</option>";
   }
   return html + "</select>";
 }
@@ -1882,16 +1923,16 @@ function kdDirtyRefresh() {
     if (k === "zones" || k === "groups") continue;
     if (String(a[k]) !== String(b[k])) n++;
   }
-  if (n) parts.push(n + (n === 1 ? " setting" : " settings"));
+  if (n) parts.push(kdI18n(n === 1 ? "dirtySetting" : "dirtySettings", { n: n }));
   var z = 0;
   for (k in b.zones) {
     if (JSON.stringify(a.zones[k]) !== JSON.stringify(b.zones[k])) z++;
   }
-  if (z) parts.push(z + (z === 1 ? " place" : " places"));
-  if (JSON.stringify(a.groups) !== JSON.stringify(b.groups)) parts.push("a heading");
+  if (z) parts.push(kdI18n(z === 1 ? "dirtyPlace" : "dirtyPlaces", { n: z }));
+  if (JSON.stringify(a.groups) !== JSON.stringify(b.groups)) parts.push(kdI18n("dirtyHeading"));
 
-  out.innerHTML = "<strong>Unsaved:</strong> " +
-                  kdEsc(parts.length ? parts.join(", ") : "changes");
+  out.innerHTML = "<strong>" + kdEsc(kdI18n("dirty")) + "</strong> " +
+                  kdEsc(parts.length ? parts.join(", ") : kdI18n("dirtyChanges"));
   bar.hidden = false;
 }
 
@@ -2001,12 +2042,9 @@ function kdEventValue(self, ev, prop) {
 // "How often should the page reload" is not a question anybody wants to answer
 // in seconds against an interval whose cost is not written down.
 var KD_CAD = {
-  fast:     { sec:60,  follow:1, pin:1,
-              says:"Reloads at most once a minute. The clock is never wrong; the panel flashes most often and the battery goes fastest." },
-  balanced: { sec:300, follow:1, pin:1,
-              says:"Reloads at most every five minutes, and right after new data arrives. This is the built-in behaviour." },
-  saver:    { sec:600, follow:0, pin:0,
-              says:"Reloads at most every ten minutes and ignores new data until then. The longest battery life; the clock can be ten minutes behind." }
+  fast:     { sec:60,  follow:1, pin:1, says:"cadFastSays" },
+  balanced: { sec:300, follow:1, pin:1, says:"cadBalancedSays" },
+  saver:    { sec:600, follow:0, pin:0, says:"cadSaverSays" }
 };
 
 // "By hand…" once chosen stays chosen. kdCadenceName() reads the VALUES, and
@@ -2042,11 +2080,11 @@ function kdCadenceRender() {
   var custom = document.getElementById("kd-cad-custom");
   if (custom) custom.style.display = (name === "custom" || kdCadOpen) ? "" : "none";
   var says = document.getElementById("kd-cad-says");
-  if (says) says.textContent = KD_CAD[name] ? KD_CAD[name].says : "";
+  if (says) says.textContent = KD_CAD[name] ? kdI18n(KD_CAD[name].says) : "";
   var badge = document.getElementById("kd-cad-badge");
   if (badge) {
     var sec = kdVal("kd-refresh", "") | 0;
-    badge.textContent = sec ? ("≤ " + sec + " s") : "as built";
+    badge.textContent = sec ? ("≤ " + sec + " s") : kdI18n("asBuiltShort");
   }
 }
 
@@ -2073,18 +2111,11 @@ function kindleCadence(name) {
 // needs saying: it is not a shape, it is the collector deciding minute by
 // minute, so the preview beside it is the ordinary page and the reader has to
 // know that is a default rather than a promise.
-var KD_LAYOUT_SAYS = {
-  "0": "The collector decides: the standalone page while it is an access point, " +
-       "built without the forecast module, or unable to refresh the forecast for " +
-       "six hours. The preview shows the ordinary page.",
-  "1": "The forecast band is kept even when there is nothing to put in it.",
-  "2": "The forecast band is gone on every page, and the readings above are a " +
-       "sixth larger."
-};
+var KD_LAYOUT_SAYS = { "0": "shapeSays0", "1": "shapeSays1", "2": "shapeSays2" };
 
 function kdLayoutRender() {
   var el = document.getElementById("kd-layout-says");
-  if (el) el.textContent = KD_LAYOUT_SAYS[kdVal("kd-layout", "0")] || "";
+  if (el) el.textContent = kdI18n(KD_LAYOUT_SAYS[kdVal("kd-layout", "0")] || "shapeSays0");
 }
 
 // ── The custom face field, and the date format ──────────────────────────────
@@ -2112,10 +2143,8 @@ function kindleClockChanged() {
 function kindleProbe() {
   var out = document.getElementById("kd-probe-out");
   if (out) {
-    out.innerHTML =
-      "Open <code>/kindle/probe</code> <strong>in the reader's own browser</strong> " +
-      "— it reports the viewport and user agent of whatever asked for it, so " +
-      "asking from here would describe this computer. Set the size it names above.";
+    // Its own markup, from the static dictionary.
+    out.innerHTML = kdI18n("probeSays");
   }
   window.open("/kindle/probe", "_blank", "noopener");
 }
@@ -2123,17 +2152,34 @@ function kindleProbe() {
 // ============================================================================
 // Load and save
 // ============================================================================
+// The two labels that carry what this build is, and so are not data-i18n
+// markup: redrawn on a language switch too.
+var kdPageW = 600;
+function kdBuiltLabels() {
+  var asBuilt = document.querySelector("#kd-lang option[value='0']");
+  if (asBuilt) {
+    asBuilt.textContent = kdI18n("wordingAsBuilt") +
+      (kdLangBuilt === 2 ? " (Български)" : kdLangBuilt === 1 ? " (English)" : "");
+  }
+  // THE BADGE IS ABOUT THE DRAWING UNDER IT, which is the 600 px layout these
+  // coordinates come from — KINDLE_PAGE_W scales every size in the firmware's
+  // stylesheet from that same 600, so the proportions hold at any width. Both
+  // the FBInk resolution and a build-time page width are numbers for something
+  // else, and either one printed here alone says the preview is a width it is
+  // not.
+  var size = document.getElementById("kd-pv-size");
+  if (size) size.textContent = kdPageW === 600 ? kdI18n("pvSize")
+                                               : kdI18n("pvSizeOther", { w: kdPageW });
+}
+
 function kindleRender(d) {
   // "As built" names the language it actually resolves to. Without this the
   // option is a promise the page cannot keep: a reader looking at it has no
   // way to know whether leaving it there means English or Bulgarian, and the
   // collector already sends the answer.
-  var asBuilt = document.querySelector("#kd-lang option[value='0']");
-  if (asBuilt) {
-    asBuilt.textContent = (d.lang_built === 2) ? "As built (Български)"
-                        : (d.lang_built === 1) ? "As built (English)"
-                        : "As built";
-  }
+  kdLangBuilt = d.lang_built | 0;
+  kdPageW = (d.page_w | 0) || 600;
+  kdBuiltLabels();
   kdSet("kd-lang",  d.lang);
   kdSet("kd-face",  d.face);
   kdSet("kd-clock", d.clock_style);
@@ -2174,20 +2220,6 @@ function kindleRender(d) {
   kdSetSensor("kd-outdoor-sensor", d.outdoor_sensor, "outdoor");
   kdSetSensor("kd-indoor-sensor",  d.indoor_sensor,  "indoor");
 
-  // THE BADGE IS ABOUT THE DRAWING UNDER IT, which is the 600 px layout these
-  // coordinates come from — KINDLE_PAGE_W scales every size in the firmware's
-  // stylesheet from that same 600, so the proportions hold at any width. Both
-  // the FBInk resolution and a build-time page width are numbers for something
-  // else, and either one printed here alone says the preview is a width it is
-  // not.
-  var size = document.getElementById("kd-pv-size");
-  if (size) {
-    var w = (d.page_w | 0) || 600;
-    size.textContent = (w === 600) ? "600 px wide"
-                                   : ("600 px wide · this build draws " + w);
-  }
-
-
   // The clock is not one of the stored bits (see KSHOW_CLOCK): it comes back
   // on its own, and a collector too old to send it has the clock on.
   kdShowInit = (d.show | 0) | (d.clock === 0 ? 0 : 0x0100);
@@ -2210,6 +2242,19 @@ function kindleFaceChangedQuiet() {
   if (row) row.style.display = (kdVal("kd-face", "0") === "6") ? "" : "none";
 }
 
+// The places, asked for again while the collector says it has not read them off
+// its flash yet (503, the first seconds after a start) — or null.
+function kdSlotsRead(more) {
+  return fetchWithTimeout("/api/kindle/slots", {}, 15000)
+    .then(function (r) {
+      if (r.ok) return r.json();
+      if (r.status !== 503 || !more) return null;
+      return new Promise(function (res) { setTimeout(res, 2500); })
+        .then(function () { return kdSlotsRead(more - 1); });
+    })
+    .catch(function () { return null; });
+}
+
 function kindleRefresh() {
   kdLoaded = false;
   return Promise.all([
@@ -2218,9 +2263,7 @@ function kindleRefresh() {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     }),
-    fetchWithTimeout("/api/kindle/slots", {}, 15000)
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .catch(function () { return null; })
+    kdSlotsRead(2)
   ])
     .then(function (both) {
       var s = both[1];
@@ -2340,17 +2383,15 @@ function kindleSave() {
     })
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (!d || !d.ok) throw new Error((d && d.error) || "the appearance was refused");
+        if (!d || !d.ok) throw new Error((d && d.error) || kdI18n("saveAppearRefused"));
         return kindleRefresh();
       })
       .then(function () {
-        kdMsg("Saved the appearance. The readings could not be read from the " +
-              "reader, so they were left exactly as they are — reload the page " +
-              "to try again.", "ok");
+        kdMsg(kdI18n("savedAppearanceOnly"), "ok");
       })
       .catch(function (e) {
-        kdMsg("Save failed: " + ((e && e.message) || "unknown") +
-              ". Nothing on the reader has changed.", "err");
+        kdMsg(kdI18n("saveFailed", { why: (e && e.message) || "?" }) + " " +
+              kdI18n("saveNothing"), "err");
       });
   }
   return postWithCsrf("/api/kindle/config", {
@@ -2359,11 +2400,11 @@ function kindleSave() {
   })
     .then(function (r) { return r.json(); })
     .then(function (d) {
-      if (!d || !d.ok) throw new Error((d && d.error) || "the appearance was refused");
+      if (!d || !d.ok) throw new Error((d && d.error) || kdI18n("saveAppearRefused"));
       // Written, and the reader will see it on the next repaint whatever
       // happens to the second half — so a failure below cannot claim nothing
       // changed.
-      wrote = "The appearance was saved; the readings were not.";
+      wrote = kdI18n("saveHalf");
       return postWithCsrf("/api/kindle/slots", {
         body: kdSlotsBody(),
         headers: { "Content-Type": "application/json" }
@@ -2371,31 +2412,27 @@ function kindleSave() {
     })
     .then(function (r) { return r.json(); })
     .then(function (d) {
-      if (!d || !d.ok) throw new Error((d && d.error) || "the readings were refused");
+      if (!d || !d.ok) throw new Error((d && d.error) || kdI18n("savePlacesRefused"));
       slots = d.count | 0;
       return kindleRefresh();
     })
     .then(function () {
-      kdMsg("Saved " + slots + " reading" + (slots === 1 ? "" : "s") +
-            " and the appearance. The reader picks it up on its next repaint.", "ok");
+      kdMsg(kdI18n(slots === 1 ? "savedOne" : "savedMany", { n: slots }), "ok");
     })
     .catch(function (e) {
-      kdMsg("Save failed: " + ((e && e.message) || "unknown") + ". " +
-            (wrote || "Nothing on the reader has changed."), "err");
+      kdMsg(kdI18n("saveFailed", { why: (e && e.message) || "?" }) + " " +
+            (wrote || kdI18n("saveNothing")), "err");
     });
 }
 
 function kindleDiscard() {
   return kindleRefresh().then(function () {
-    kdMsg("Back to what the device holds.", "ok");
+    kdMsg(kdI18n("discarded"), "ok");
   });
 }
 
 function kindleDefaults() {
-  if (!confirm("Put the e-ink page back to the built-in design?\n\n" +
-               "Bookerly, nothing bold, every region shown, hPa and one decimal, " +
-               "and the eleven places rebuilt from the two sensors named under " +
-               "“The reader”.\n\nNothing is written until you press Save."))
+  if (!confirm(kdI18n("defaultsConfirm")))
     return;
 
   // Back to "as built", which is where a device that has never been touched
@@ -2479,7 +2516,7 @@ function kindleDefaults() {
   kdLoaded = true;
 
   kindleTouched();
-  kdMsg("The built-in design is in the form. Press Save to keep it.", "ok");
+  kdMsg(kdI18n("defaultsDone"), "ok");
 }
 
 // ── The reader's own scripts, updated through this collector ───────────────
@@ -2714,18 +2751,22 @@ function kindleInit() {
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (d) {
       kdSensors = (d && d.sensors) ? d.sensors : [];
-      var options = '<option value="">Default</option>';
+      var options = "";
       kdSensors.forEach(function (s) {
         options += '<option value="' + esc(s.id) + '">' + esc(kdSensorLabel(s.id)) +
                    "</option>";
       });
       var outSel = document.getElementById("kd-outdoor-sensor");
       var inSel = document.getElementById("kd-indoor-sensor");
-      if (outSel) outSel.innerHTML = options.replace("Default", "Default (outdoor)");
-      if (inSel) inSel.innerHTML = options.replace("Default", "Default (indoor)");
+      var dflt = function (key) {
+        return '<option value="" data-i18n="kindle.' + key + '">' + esc(kdI18n(key)) + "</option>";
+      };
+      if (outSel) outSel.innerHTML = dflt("defaultOutdoor") + options;
+      if (inSel) inSel.innerHTML = dflt("defaultIndoor") + options;
     })
     .catch(function () {})
-    .finally(function () { kindleRefresh(); });
+    // One after the other: a C3 answers three at once from very little heap.
+    .finally(function () { kindleRefresh().then(kdLiveLoad); });
 
   // The panel is drawn at 600 px and scaled to the column it is in, so it has
   // to be re-fitted when that column changes width. Registered once.
@@ -2752,6 +2793,7 @@ document.addEventListener("i18n:change", function () {
   kdCsyncRender();
   kdDirtyRefresh();
   kdPkgRender();
+  kdBuiltLabels();
 });
 
 registerHandlers({

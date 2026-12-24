@@ -597,10 +597,21 @@ select.input { appearance:none; background-image:url("data:image/svg+xml;utf8,<s
     gap:var(--gap); align-items:start;
   }
   /* Pinned, because the whole point is to watch it while editing the form. */
-  .kd-pane-preview { position:sticky; top:calc(var(--nav-h) + 12px); }
+  .kd-pane-preview { position:sticky; top:12px; }
 }
 @media (max-width:1099px) {
   .kd-shell { display:flex; flex-direction:column; }
+}
+/* On a phone too, or every change is made to a picture that is a screen away:
+   the panel alone, no taller than two fifths of the window (kdFitPreview()),
+   and the row that opens lands under it. Not on a phone on its side, where it
+   would leave no room for the form. */
+@media (max-width:1099px) and (min-height:500px) {
+  /* Against the bar: .main scrolls, and starts under it with its padding. */
+  .kd-pane-preview { position:sticky; top:calc(-1 * var(--gap)); z-index:4; }
+  .kd-pv .card-head, .kd-pv-foot { display:none; }
+  .kd-pv-stage { padding:6px 14px; }
+  .kd-zone, .kd-slot { scroll-margin-top:calc(40vh + 24px); }
 }
 
 .kd-fields { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }

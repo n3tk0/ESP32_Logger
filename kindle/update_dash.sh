@@ -143,7 +143,8 @@ MENU_ACT="refresh|wake|forecast|settings|quit"
 MENU_ACT_OLD="refresh|wake|settings|quit"
 MENU_LBL2="$MENU_LBL2_STD"
 SURE_LBL="$SURE_LBL_STD"
-MODE_LBL="awake|radio off|asleep"
+MODE_LBL_STD="awake|radio off|asleep"
+MODE_LBL="$MODE_LBL_STD"
 # ── Waking up ────────────────────────────────────────────────────────────────
 # See suspend_for() and wake_interactive(). A press of the power button is the
 # one wake source a suspended Kindle certainly has; WAKE_MENU decides whether
@@ -325,7 +326,7 @@ payload_key_ok() {
         # Written by cache_save(), not by the collector — but the cache is
         # loaded through exactly the same path as a payload, so they are
         # allowed here. They reach one drawn string and nothing else.
-        CACHED_AT|CACHED_ON) return 0 ;;
+        CACHED_AT|CACHED_ON|CACHED_TS) return 0 ;;
         SHOW_CHART|SHOW_WEEK|CHART_OUT|CHART_IN|KEY_OUT_ADVW|HERO_LINE) return 0 ;;
         # The face chosen on the collector, KFACE_* 0..5 — see face_files().
         FONT_FACE) return 0 ;;
@@ -1591,6 +1592,28 @@ menu_word() {
     return 1
 }
 
+# THE SCRIPT'S OWN WORDS, in the language the collector last said it is set to
+# (LANG, a payload key, so the cached page brings it back after a restart).
+# They stay in this file because the moment they are wanted most is the one
+# where the collector cannot be asked. Anything but "bg" is English.
+# The settings bar's word for find, the reader's own or this file's.
+menu_word2() {
+    MENU_WORD_DEF=""
+    menu_word_of "$1"
+    if [ -n "${MENU_LBL2:-}" ] && [ "$MENU_LBL2" != "$MENU_LBL2_STD" ]; then
+        list_len "$MENU_LBL2"
+        list_at "$MENU_LBL2" 0
+        [ "$LIST_N" = "5" ] && [ -n "$LIST_ITEM" ] && MENU_WORD_DEF="$LIST_ITEM"
+    fi
+    MENU_WORD="$MENU_WORD_DEF"
+    [ -n "$MENU_WORD" ]
+}
+
+tr_own() {
+    # $1=English $2=Bulgarian -> TR
+    if [ "${LANG:-}" = "bg" ]; then TR="$2"; else TR="$1"; fi
+}
+
 # ── The buttons that change a setting ────────────────────────────────────────
 #
 # THROUGH dash.conf, NOT THROUGH THE VARIABLE. conf_load() re-reads the file
@@ -1668,7 +1691,7 @@ forecast_now() {
     net_up
     ans=$(wget -q -T "$FETCH_TIMEOUT" -O - "$(host_url)/kindle/forecast?t=1" 2>/dev/null)
     case "$ans" in
-        ok)     menu_note "Updating the forecast..."
+        ok)     tr_own "Updating the forecast..." "Обновявам прогнозата..."; menu_note "$TR"
                 while [ "$waited" -lt "$max" ]; do
                     sleep "$step"
                     waited=$((waited + inc))
@@ -1676,12 +1699,18 @@ forecast_now() {
                           "$(host_url)/kindle/forecast?t=1&w=1" 2>/dev/null)
                     [ "$ans" = "pending" ] || break
                 done ;;
-        wait*)  menu_note "Updated a moment ago. Try again in ${ans#wait } s"
+        wait*)  tr_own "Updated a moment ago. Try again in ${ans#wait } s" \
+                       "Обновена е току-що. Опитай след ${ans#wait } с"
+                menu_note "$TR"
                 sleep "${DASH_FC_NOTE:-3}" ;;
-        off)    menu_note "The forecast is off on the collector"; sleep "${DASH_FC_NOTE:-3}" ;;
-        offline) menu_note "The collector is offline: no forecast to fetch"
+        off)    tr_own "The forecast is off on the collector" "Прогнозата е изключена в Collector"
+                menu_note "$TR"; sleep "${DASH_FC_NOTE:-3}" ;;
+        offline) tr_own "The collector is offline: no forecast to fetch" \
+                        "Collector няма интернет за прогнозата"
+                menu_note "$TR"
                 sleep "${DASH_FC_NOTE:-3}" ;;
-        *)      menu_note "No answer from the collector"; sleep "${DASH_FC_NOTE:-3}" ;;
+        *)      tr_own "No answer from the collector" "Collector не отговаря"
+                menu_note "$TR"; sleep "${DASH_FC_NOTE:-3}" ;;
     esac
     : > "$TMP/redraw"
     return 0
@@ -1702,23 +1731,24 @@ settings_run() {
 # from what its buttons DO. One table, in the file that dispatches the actions.
 menu_word_of() {
     case "$1" in
-        refresh)  MENU_WORD_DEF="Refresh" ;;
-        forecast) MENU_WORD_DEF="Forecast" ;;
-        wake)     MENU_WORD_DEF="Awake/Sleep" ;;
-        settings) MENU_WORD_DEF="More" ;;
-        hide)     MENU_WORD_DEF="Hide" ;;
-        quit)     MENU_WORD_DEF="Exit" ;;
-        find)     MENU_WORD_DEF="Find" ;;
-        next)     MENU_WORD_DEF="Next" ;;
-        power)    MENU_WORD_DEF="Battery" ;;
-        diag)     MENU_WORD_DEF="Info" ;;
-        back)     MENU_WORD_DEF="Back" ;;
-        sure)     MENU_WORD_DEF="$SURE_LBL_STD" ;;
+        refresh)  tr_own "Refresh" "Обнови" ;;
+        forecast) tr_own "Forecast" "Прогноза" ;;
+        wake)     tr_own "Awake/Sleep" "Събуди/Приспи" ;;
+        settings) tr_own "More" "Още" ;;
+        hide)     tr_own "Hide" "Скрий" ;;
+        quit)     tr_own "Exit" "Изход" ;;
+        find)     tr_own "Find" "Намери" ;;
+        next)     tr_own "Next" "Следващ" ;;
+        power)    tr_own "Battery" "Батерия" ;;
+        diag)     tr_own "Info" "Инфо" ;;
+        back)     tr_own "Back" "Назад" ;;
+        sure)     tr_own "$SURE_LBL_STD" "Докосни пак за изход" ;;
         # Not a word this file dispatches, so there is nothing truthful to put
         # over it. The action's own name is at least not a lie about another
         # button.
-        *)        MENU_WORD_DEF="$1" ;;
+        *)        TR="$1" ;;
     esac
+    MENU_WORD_DEF="$TR"
     return 0
 }
 
@@ -2212,6 +2242,14 @@ FAILS=0
 #: The stamp on the payload the cache already holds, so an hour that brought
 #: nothing new does not rewrite it — see cache_save().
 CACHE_STAMP=""
+#: The day (dd.mm) and the second LAST_OK belongs to. The day is empty when
+#: LAST_OK already carries it, and the second 0 when the cache does not say.
+LAST_DAY=""
+DATA_EPOCH=0
+#: The day day_local() last put the calendar right for.
+LOCAL_DAY=""
+#: 1 while the readings on screen are the grey ones from before an outage.
+OFFLINE_SHOWN=0
 CACHE="${DASH_CACHE:-$DASH_DIR/last.txt}"
 # The addresses a scan found, beside dash.conf for the same reason the cache is
 # — /tmp is a ramdisk and stop.sh empties it. Named HERE, in the file
@@ -2226,6 +2264,83 @@ data_stale() {
     [ "${DATA_FRESH:-0}" = "1" ] && return 1
     [ "${EVER_FRESH:-0}" = "1" ] || return 0
     [ "${FAILS:-0}" -ge "${STALE_AFTER:-2}" ]
+}
+
+# When the collector was last heard from, for a person: the time, and the day
+# in front of it once that is no longer today.
+since_text() {
+    # -> SINCE
+    SINCE="${LAST_OK:-}"
+    [ -n "$SINCE" ] && [ -n "${LAST_DAY:-}" ] &&
+        [ "$LAST_DAY" != "$(date '+%d.%m')" ] && SINCE="$LAST_DAY $SINCE"
+    return 0
+}
+
+# ── The date, when nobody can be asked for it ────────────────────────────────
+#
+# The calendar comes from the collector, so after a midnight without one the
+# strip went on marking yesterday, on a page whose clock was right. The reader
+# knows the date itself: the seven days, their month and which of them is
+# today are worked out here, once a day and only while the readings are stale.
+month_len() {
+    # $1=month 1..12 $2=year -> MLEN
+    case "$1" in
+        4|6|9|11) MLEN=30 ;;
+        2) MLEN=28
+           [ $(( $2 % 4 )) -eq 0 ] && { [ $(( $2 % 100 )) -ne 0 ] || [ $(( $2 % 400 )) -eq 0 ]; } && MLEN=29 ;;
+        *) MLEN=31 ;;
+    esac
+}
+month_name() {
+    # $1=month 1..12 -> TR, in capitals as the collector sends it
+    local en="JANUARY|FEBRUARY|MARCH|APRIL|MAY|JUNE|JULY|AUGUST|SEPTEMBER|OCTOBER|NOVEMBER|DECEMBER"
+    local bg="ЯНУАРИ|ФЕВРУАРИ|МАРТ|АПРИЛ|МАЙ|ЮНИ|ЮЛИ|АВГУСТ|СЕПТЕМВРИ|ОКТОМВРИ|НОЕМВРИ|ДЕКЕМВРИ"
+    tr_own "$en" "$bg"
+    list_at "$TR" $(( $1 - 1 ))
+    TR="$LIST_ITEM"
+}
+day_local() {
+    data_stale || return 0
+    local now d m y wd mon i was
+    now=$(date '+%d.%m')
+    [ "$now" != "${LOCAL_DAY:-}" ] || return 0
+    LOCAL_DAY="$now"
+    # Still the day it was fetched on, or a page that carries no calendar.
+    [ "$now" != "${LAST_DAY:-}" ] || return 0
+    case "${WK_TODAY:-}" in [0-6]) ;; *) return 0 ;; esac
+    set -- $(date '+%d %m %Y %u')
+    d=$(strip_zeros "$1"); m=$(strip_zeros "$2"); y="$3"; wd=$(( $4 - 1 ))
+    was="$WK_TODAY"
+    # Formatted by the collector to the reader's choice, for another day.
+    DATE=""
+    WK_TODAY="$wd"
+    # The forecast's strip starts the day after the one it was fetched on:
+    # frame the cell that is today, when it is still one of the seven.
+    if [ "${WK_FC:-0}" = "1" ]; then
+        WF_NOW=-1
+        epoch_now
+        [ "${DATA_EPOCH:-0}" -gt 0 ] && [ $(( EPOCH - DATA_EPOCH )) -lt 604800 ] &&
+            [ "$wd" != "$was" ] && WF_NOW=$(( (wd - was + 7) % 7 - 1 ))
+    fi
+    # Back to Monday, across the month's edge if it is there.
+    d=$(( d - wd ))
+    if [ "$d" -lt 1 ]; then
+        m=$(( m - 1 )); [ "$m" -ge 1 ] || { m=12; y=$(( y - 1 )); }
+        month_len "$m" "$y"; d=$(( d + MLEN ))
+    fi
+    month_name "$m"; WK_MON_MONTH="$TR"; WK_SUN_MONTH=""
+    month_len "$m" "$y"
+    mon="$m"; i=0
+    while [ "$i" -lt 7 ]; do
+        if [ "$d" -gt "$MLEN" ]; then
+            d=1; mon=$(( mon % 12 + 1 ))
+            month_name "$mon"; WK_SUN_MONTH="$TR"
+        fi
+        eval "WK${i}_DAY=\$d"
+        if [ "$d" -lt 10 ]; then eval "WK${i}_DAYW=500"; else eval "WK${i}_DAYW=1000"; fi
+        d=$(( d + 1 )); i=$(( i + 1 ))
+    done
+    return 0
 }
 
 # Is this a WHOLE payload, or the first part of one?
@@ -2518,6 +2633,22 @@ clock_sync() {
     return 0
 }
 
+# ASKED ONCE MORE BEFORE IT COUNTS AS A FAILURE. A collector short of heap
+# answers 503 and is ready again a few seconds later; taking that as "not
+# there" left the page a whole tier old, and two in a row called the readings
+# stale. Only while things are otherwise working: a collector that has been
+# gone for an hour is not asked twice every time.
+again_soon() {
+    [ "${FAILS:-0}" = "0" ] && [ "${DASH_RETRY_S:-4}" -gt 0 ] 2>/dev/null || return 1
+    sleep "${DASH_RETRY_S:-4}"
+    return 0
+}
+get_payload() {
+    # $1=query
+    wget -q -T "$FETCH_TIMEOUT" -O "$TMP/data.new" "$(host_url)/kindle/data$1" 2>/dev/null &&
+        payload_ok "$TMP/data.new"
+}
+
 fetch_data() {
     # Into a scratch file and only into place once it is whole — the same shape
     # as fetch_graph, for the same reason: keeping the last good payload is a
@@ -2542,8 +2673,7 @@ fetch_data() {
     [ -n "${DASH_VER:-}" ] || pkg_version
     q="$q&pkg=$DASH_VER_Q"
     [ -n "${PKG_ERR:-}" ] && q="$q&pkgerr=$PKG_ERR&pkgfor=$PKG_TRIED"
-    if wget -q -T "$FETCH_TIMEOUT" -O "$TMP/data.new" "$(host_url)/kindle/data$q" \
-            2>/dev/null && payload_ok "$TMP/data.new"; then
+    if get_payload "$q" || { again_soon && get_payload "$q"; }; then
         mv "$TMP/data.new" "$TMP/data.txt"
         # The time in it is this minute's, which a cached payload's is not.
         TIME_FRESH=1
@@ -2592,7 +2722,9 @@ cache_save() {
     # the duplicate lines are gone but the writes are not, and this is eMMC.
     # The stamp is the payload's own identity here — it is the minute a fetch
     # last succeeded, so an unchanged one means nothing new to keep.
-    [ "${LAST_OK:-}" != "${CACHE_STAMP:-}" ] || return 1
+    # With its day: once a day at the same minute is not the same payload.
+    local stamp="${LAST_DAY:+$LAST_DAY }${LAST_OK:-}"
+    [ "$stamp" != "${CACHE_STAMP:-}" ] || return 1
     [ -s "$TMP/data.txt" ] || return 1
     cp "$TMP/data.txt" "$CACHE.tmp$$" 2>/dev/null || return 1
     # WHEN, or the page drawn from this file cannot say how old it is — and a
@@ -2605,10 +2737,13 @@ cache_save() {
     # readings three days old, and 17:40 on a page whose own clock says 09:12
     # reads as yesterday at worst. The day is only put on screen when it is not
     # today's — see cache_load().
-    printf 'CACHED_AT="%s"\nCACHED_ON="%s"\n' "${LAST_OK:-}" "$(date '+%d.%m')" \
+    # The day is the day it was FETCHED, which after midnight is not today's;
+    # and the moment in seconds, which the forecast's age is worked out from.
+    printf 'CACHED_AT="%s"\nCACHED_ON="%s"\nCACHED_TS=%s\n' "${LAST_OK:-}" \
+        "${LAST_DAY:-$(date '+%d.%m')}" "${DATA_EPOCH:-0}" \
         >> "$CACHE.tmp$$" 2>/dev/null
     mv "$CACHE.tmp$$" "$CACHE" 2>/dev/null || { rm -f "$CACHE.tmp$$"; return 1; }
-    CACHE_STAMP="${LAST_OK:-}"
+    CACHE_STAMP="$stamp"
     return 0
 }
 
@@ -2628,7 +2763,11 @@ cache_load() {
     if [ -n "${CACHED_ON:-}" ] && [ -n "$LAST_OK" ] &&
        [ "$CACHED_ON" != "$(date '+%d.%m')" ]; then
         LAST_OK="$CACHED_ON $LAST_OK"
+        LAST_DAY=""
+    else
+        LAST_DAY="${CACHED_ON:-}"
     fi
+    case "${CACHED_TS:-}" in ''|*[!0-9]*) DATA_EPOCH=0 ;; *) DATA_EPOCH="$CACHED_TS" ;; esac
     EVER_FRESH=0
     # NOT FRESH, and the page says so: the ages in this payload were computed
     # at the collector when it was written, so its "3 min" is a lie by however
@@ -2913,6 +3052,9 @@ fetch_line() {
 # Drawn on the place's plate, if it has one, and under its figures.
 draw_line() {
     # $1=place $2=x $3=y $4=w $5=h
+    # An image cannot be drawn in another pen, and black behind grey figures
+    # hides them.
+    [ -z "${DIM:-}" ] || return 0
     line_file "$1" "$4" "$5"
     [ -s "$LINE_F" ] && draw_image "$LINE_F" "$2" "$3"
     return 0
@@ -2952,6 +3094,12 @@ fetch_lines() {
     return 0
 }
 
+get_graph() {
+    # $1=query
+    wget -q -T 15 -O "$TMP/graph.new" "$(host_url)/kindle/graph.bmp$1" 2>/dev/null &&
+        graph_ok "$TMP/graph.new"
+}
+
 fetch_graph() {
     fetch_lines
     chart_wanted || return 1
@@ -2966,8 +3114,7 @@ fetch_graph() {
     local q=""
     [ "${LAYOUT_FLOW:-0}" = "1" ] && q="?h=${GR_H}"
     [ "${LAYOUT_FLOW:-0}" = "1" ] && [ "${LAND:-0}" = "1" ] && q="$q&w=${GR_W}"
-    if wget -q -T 15 -O "$TMP/graph.new" "$(host_url)/kindle/graph.bmp$q" 2>/dev/null \
-       && graph_ok "$TMP/graph.new"; then
+    if get_graph "$q" || { again_soon && get_graph "$q"; }; then
         mv "$TMP/graph.new" "$TMP/graph.bmp"
         return 0
     fi
@@ -2999,7 +3146,7 @@ fetch_graph() {
 zones_forget() {
     local z s
     for z in ${GRID_ZONES:-} ${IN_ZONES:-} HERO BIG; do
-        for s in VALUE UNIT LABEL ARROW BOLD INK VADVW UADVW ADVW LADVW CAPUNIT HEAVY INV BAR LINE; do
+        for s in VALUE UNIT LABEL ARROW BOLD INK VADVW UADVW ADVW LADVW LABSZ CAPUNIT HEAVY INV BAR LINE; do
             unset "Z_${z}_${s}" 2>/dev/null
         done
     done
@@ -3007,7 +3154,7 @@ zones_forget() {
     # The forecast is a section that can be switched off, so its heading key
     # has to be able to go away too — draw_forecast_body draws the whole block
     # only when FC_SUMMARY is set.
-    unset FC_SUMMARY FC0_LABEL FC1_LABEL FC2_LABEL 2>/dev/null
+    unset FC_SUMMARY FC_AGE_MIN FC0_LABEL FC1_LABEL FC2_LABEL 2>/dev/null
     # AND THE SHAPE OF THE PAGE, for the same reason: a collector downgraded to
     # a firmware that does not send it would otherwise leave the panel drawing
     # the standalone layout for ever, because load_kv only ever assigns.
@@ -3019,7 +3166,7 @@ zones_forget() {
     # And the layout, for the same reason again: a collector downgraded to a
     # firmware that works none out has to take the panel back to the file's.
     for z in $FLOW_KEYS GRID_ROWS CH_T CH_B CH_L CH_R; do unset "LY_$z" 2>/dev/null; done
-    unset CACHED_AT CACHED_ON 2>/dev/null
+    unset CACHED_AT CACHED_ON CACHED_TS 2>/dev/null
     # And the offer: a collector that stops offering a package stops sending
     # the keys, and load_kv only ever assigns.
     unset PKG_VER PKG_MD5 PKG_SIZE 2>/dev/null
@@ -3082,6 +3229,10 @@ load_data() {
     DATA_FRESH=1
     EVER_FRESH=1
     LAST_OK=$(now_clock)
+    LAST_DAY=$(date '+%d.%m')
+    LOCAL_DAY=""
+    epoch_now
+    DATA_EPOCH="$EPOCH"
     # LAST, once everything this payload says has been taken in: an update
     # that installs does not come back here — it restarts into the new copy.
     if [ "${PKG_FRESH:-0}" = "1" ]; then
@@ -3345,8 +3496,7 @@ zones_derive() {
             Z_CHART_H=0
         fi
         # Across the whole band, because the notice is a sentence and the
-        # left column is a third of the page. The chart tier leaves it alone
-        # while it stands — see redraw_chart().
+        # left column is a third of the page.
         Z_OFF_Y=$Z_TOP_H; Z_OFF_H=$mid
     fi
 }
@@ -3465,11 +3615,13 @@ draw_text() {
         *'→'*|*'←'*) txt=$(printf '%s' "$txt" | sed 's/→/>/g; s/←/</g') ;;
     esac
     text_geom "$2" "$3" "$4"
+    local pen="$5"
+    [ -n "${DIM:-}" ] && pen="$DIM"
     # Inside a place set white on black (zone_plate), every string is.
     if [ -n "$7" ] || [ -n "${DRAW_INV:-}" ]; then
         fb -q -b -h -C BLACK -B WHITE -t regular="$4",px="$TX_PX",left="$1",top="$TX_TOP" -- "$txt"
     else
-        fb -q -b -O -C "$5" -t regular="$4",px="$TX_PX",left="$1",top="$TX_TOP" -- "$txt"
+        fb -q -b -O -C "$pen" -t regular="$4",px="$TX_PX",left="$1",top="$TX_TOP" -- "$txt"
     fi
 }
 
@@ -3494,6 +3646,9 @@ fill_rect() {
     # drawn in black comes out white on the plate, and its white in black.
     if [ -n "${DRAW_INV:-}" ]; then
         case "$pen" in WHITE) pen=BLACK ;; *) pen=WHITE ;; esac
+    elif [ -n "${DIM:-}" ]; then
+        # Lighter than it already, it stays: a hairline is not a reading.
+        case "$pen" in BLACK|GRAY[1-7]) pen="$DIM" ;; esac
     fi
     fb -q -b -B "$pen" -k top="$2",left="$1",width="$3",height="$4"
 }
@@ -3504,13 +3659,31 @@ fill_rect() {
 # and zone_plate() lays the black plate. zone_done puts the pens back, so the
 # next place is drawn as it asked to be.
 ZHEAVY=""; ZINV=""
+#: The one pen everything is drawn in while the readings are from before an
+#: outage, or empty. A place's black plate goes with it: the only thing in
+#: black on that page is the line saying since when.
+DIM=""
 zone_style() {
+    [ -z "${DIM:-}" ] || { ZHEAVY=""; ZINV=""; return 0; }
     eval "ZHEAVY=\${Z_$1_HEAVY:-}; ZINV=\${Z_$1_INV:-}"
 }
 zone_plate() {
     # $1=x $2=y $3=w $4=h — the place's rectangle, black when it asked for it
     [ "$ZINV" = "1" ] || return 0
     fill_rect "$1" "$2" "$3" "$4" BLACK
+    PL_X="$1"; PL_B=$(( $2 + $4 )); PL_W="$3"
+    DRAW_INV=1
+}
+# The value's black box runs past the plate's foot by the face's line gap, a
+# step under it as wide as the figures: white again, as under today's date.
+# Before what is below it is drawn, and inside the readings' own rectangle.
+zone_under() {
+    # $1=value size
+    [ -n "${DRAW_INV:-}" ] || return 0
+    local h=$(( $1 / 7 + 2 )) end=$(( ${Z_SENS_Y:-0} + ${Z_SENS_H:-0} ))
+    [ $(( PL_B + h )) -gt "$end" ] && h=$(( end - PL_B ))
+    DRAW_INV=""
+    fill_rect "$PL_X" "$PL_B" "$PL_W" "$h" WHITE
     DRAW_INV=1
 }
 zone_done() { ZHEAVY=""; ZINV=""; DRAW_INV=""; }
@@ -3518,10 +3691,37 @@ zone_done() { ZHEAVY=""; ZINV=""; DRAW_INV=""; }
 # An indoor reading's caption, over its value at $2 — and the place's plate
 # first, from the caption's top to the value's foot, when it asked for one.
 in_caption() {
-    # $1=x $2=value top $3=cell width $4=value size $5=caption
-    local ls="${GRID_LAB_SZ:-10}"
+    # $1=x $2=value top $3=cell width $4=value size $5=caption $6=place
+    local ls="${GRID_LAB_SZ:-10}" fs
     zone_plate "$(( $1 - 6 ))" "$(( $2 - ls - 10 ))" "$3" "$(( ls + 4 + $4 + 12 ))"
-    draw_text_reg "$1" "$(( $2 - ls - 4 ))" "$ls" "${LAB_INK:-GRAY7}" "$5"
+    cap_size "$6"; fs="$CAP_SZ"
+    # On a plate the text is drawn as a black box with the word in it, taller
+    # than the row, and the value's would cut the caption's feet off: there it
+    # waits until the value is drawn — in_caption_late.
+    CAP_LATE=""
+    if [ -n "${DRAW_INV:-}" ]; then
+        CAP_LATE="$5"; CAP_X="$1"; CAP_Y="$(( $2 - 4 - fs ))"
+        return 0
+    fi
+    draw_text_reg "$1" "$(( $2 - 4 - fs ))" "$fs" "${LAB_INK:-GRAY7}" "$5"
+}
+CAP_LATE=""
+in_caption_late() {
+    [ -n "$CAP_LATE" ] || return 0
+    draw_text_reg "$CAP_X" "$CAP_Y" "$CAP_SZ" "${LAB_INK:-GRAY7}" "$CAP_LATE"
+    CAP_LATE=""
+}
+
+# One place's caption size: the grid's, or the smaller one the collector fitted
+# a long caption to (Z_<PLACE>_LABSZ) so it keeps off its neighbour.
+cap_size() {
+    # $1=place -> CAP_SZ
+    local v
+    CAP_SZ="${GRID_LAB_SZ:-10}"
+    eval "v=\${Z_$1_LABSZ:-}"
+    case "$v" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$v" -gt 0 ] && [ "$v" -lt "$CAP_SZ" ] && CAP_SZ="$v"
+    return 0
 }
 
 draw_hline() {
@@ -3689,13 +3889,18 @@ clear_screen()   { fb -q -b -B WHITE -k; }
 # appears nowhere at all, on a page whose entire power section exists to make
 # it last. One lipc call, on the tier that draws the footer.
 BATT=""
+#: Below this many percent, off the charger, the footer asks for one.
+BATT_LOW=20
+#: 1 while the reader says it is charging; empty where it does not say.
+CHARGING=""
 batt_read() {
     BATT=$(lipc-get-prop com.lab126.powerd battLevel 2>/dev/null | tr -dc '0-9')
+    CHARGING=$(lipc-get-prop com.lab126.powerd isCharging 2>/dev/null | tr -dc '0-9')
     return 0
 }
 
 # The right-hand end of the footer: how full the reader is, which power mode it
-# is actually in, and — when the collector is not answering — when it last did.
+# is actually in; or that it is charging; or, nearly flat, only that.
 #
 # THE MODE IT IS IN, NOT THE ONE POWER NAMES. A panel inside its wake window is
 # awake whatever the setting says, and that is the one thing somebody standing
@@ -3713,8 +3918,19 @@ batt_read() {
 draw_status() {
     [ "${STATUS:-1}" = "1" ] || return 0
     [ "${STAT_X:-0}" -gt 0 ] 2>/dev/null || return 0
-    local s="" i=0
+    local s="" i=0 sz="${STAT_SZ:-${FOOT_SZ:-12}}" y="${STAT_Y:-${FOOT_Y:-0}}" modes word
     batt_read
+    # NEARLY FLAT, and nobody has plugged it in: the one thing on this page
+    # somebody has to get up for, so it is not in the footer's grey.
+    if [ -n "$BATT" ] && [ "$BATT" -lt "$BATT_LOW" ] && [ "$CHARGING" != "1" ]; then
+        tr_own "Battery $BATT%" "Батерия $BATT%"; s="$TR"
+        sz=$(( sz * 5 / 4 ))
+        str_chars "$s"
+        fill_rect "$(( STAT_X - sz / 3 ))" "$(( y - sz / 3 ))" \
+                  "$(( ${STR_N:-12} * sz * 58 / 100 + sz ))" "$(( sz * 3 / 2 ))" BLACK
+        draw_text_bold_inv "$STAT_X" "$(( y - sz / 10 ))" "$sz" "$s"
+        return 0
+    fi
     [ -n "$BATT" ] && s="$BATT%"
     if [ "${POWER:-awake}" = "suspend" ] && wake_window; then
         i=0
@@ -3725,18 +3941,22 @@ draw_status() {
             *)       i=0 ;;
         esac
     fi
-    list_at "${MODE_LBL:-awake|radio off|asleep}" "$i"
-    if [ -n "$LIST_ITEM" ]; then
-        if [ -n "$s" ]; then s="$s · $LIST_ITEM"; else s="$LIST_ITEM"; fi
+    modes="${MODE_LBL:-$MODE_LBL_STD}"
+    if [ "$modes" = "$MODE_LBL_STD" ]; then
+        tr_own "$modes" "буден|без радио|спи"; modes="$TR"
     fi
-    # In brackets, and only when it is not current: a second time on a page
-    # that already has a clock has to be unmistakably not the clock.
-    if data_stale && [ -n "${LAST_OK:-}" ]; then
-        s="$s ($LAST_OK)"
+    list_at "$modes" "$i"
+    word="$LIST_ITEM"
+    # On the charger that is the news, and the mode can wait.
+    [ -n "$BATT" ] && [ "$CHARGING" = "1" ] && { tr_own "charging" "зарежда"; word="$TR"; }
+    if [ -n "$word" ]; then
+        if [ -n "$s" ]; then s="$s · $word"; else s="$word"; fi
     fi
+    # When the collector was last heard from is not here: the banner over the
+    # readings says it (stale_banner), and with the day in it the line ran off
+    # the edge of the page.
     [ -n "$s" ] || return 0
-    draw_text_reg "$STAT_X" "${STAT_Y:-${FOOT_Y:-0}}" \
-                  "${STAT_SZ:-${FOOT_SZ:-12}}" "GRAY7" "$s"
+    draw_text_reg "$STAT_X" "$y" "$sz" "GRAY7" "$s"
     return 0
 }
 
@@ -4176,6 +4396,83 @@ ol_centre() {
 # NAMES, NOT COORDINATES. 600x800 and 1072x1448 want different pixel positions
 # for the same design, and the reader should not have to place every value
 # twice; the layout file carries the positions, this carries the drawing.
+# A grid place's caption, and on the wall page its tendency arrow after it.
+grid_caption() {
+    # $1=place $2=x $3=row top $4=caption $5=arrow, or empty
+    local ladv y
+    cap_size "$1"
+    # A smaller one keeps the bottom line of the row.
+    y=$(( $3 + ${GRID_LAB_SZ:-10} - CAP_SZ ))
+    draw_text_reg "$2" "$y" "$CAP_SZ" "${LAB_INK:-GRAY7}" "$4"
+    [ -n "$5" ] || return 0
+    eval "ladv=\${Z_$1_LADVW:-0}"
+    # After the caption by its estimate and 15 % more, and half its size of
+    # air: the estimate is the browser's serif, and the Kindle's Bookerly sets
+    # a caption with a unit wider — by a third of its size the arrow touched
+    # "hPa".
+    draw_arrow "$(( $2 + CAP_SZ * ladv * 115 / 100000 + CAP_SZ / 2 ))" \
+               "$(( y + CAP_SZ * ${BASELINE_MILLE:-848} / 1000 ))" \
+               "$(( CAP_SZ * 3 / 2 ))" "$5" "${LAB_INK:-GRAY7}"
+}
+
+# ── The readings from before an outage ───────────────────────────────────────
+#
+# WHAT IT LAST KNEW, IN GREY, AND SINCE WHEN, IN BLACK. The page used to give
+# the readings up for a notice, and a room thermometer from an hour ago is
+# worth more than a sentence about WiFi — as long as nobody can take it for
+# the present one. So every reading is in the one grey pen, and the outdoor
+# heading's place has a black plate with the time the collector was last heard
+# from, as large as its column takes.
+stale_banner() {
+    # $1=x $2=width $3=how far down it may come -> BAN_B, the banner's bottom
+    local sz txt n pad
+    since_text
+    tr_own "No link since" "Няма връзка от"
+    txt="${LBL_LOST:-$TR} $SINCE"
+    if [ -z "$SINCE" ]; then
+        tr_own "No link to the collector" "Няма връзка с Collector"; txt="$TR"
+    fi
+    # About 0.6 of the size a letter in the bold faces, capitals and Cyrillic
+    # alike; measured by letters because FBInk will not say.
+    str_chars "$txt"; n="${STR_N:-1}"; [ "$n" -gt 0 ] || n=1
+    sz=$(( ($2 - 12) * 10 / (n * 6) ))
+    pad=$(( 36 * ${ZW:-600} / 600 ))
+    [ "${LAND:-0}" = "1" ] && pad=$(( 36 * ${ZH:-600} / 600 ))
+    [ "$sz" -gt "$pad" ] && sz="$pad"
+    # Its top where the heading's plate would start; and no taller than leaves
+    # the headline under it four fifths of its size. On its side the headline
+    # is small already, and a larger line cost it half.
+    local top=$(( ${TOP_Y:-20} - 14 )) h
+    [ "${LAND:-0}" = "1" ] && top=$(( ${TOP_Y:-20} - 4 ))
+    [ "$top" -ge 0 ] || top=0
+    pad=$(( ($3 - 4 - top) * 100 / 167 ))
+    [ "$sz" -gt "$pad" ] && sz="$pad"
+    [ "$sz" -lt 11 ] && sz=11
+    pad=$(( sz / 4 ))
+    h=$(( sz * ${TEXT_PX_MILLE:-1160} / 1000 + 2 * pad ))
+    DIM_WAS="$DIM"; DIM=""
+    fill_rect "$(( $1 - 6 ))" "$top" "$(( $2 + 12 ))" "$h" BLACK
+    draw_text_bold_inv "$1" "$(( top + (h - sz) / 2 ))" "$sz" "$txt"
+    DIM="$DIM_WAS"
+    BAN_B=$(( top + h ))
+}
+# The line under the headline while the readings are old: the address that does
+# not answer and the way to look for another, in place of a day's range and an
+# age that stopped being true.
+stale_hint() {
+    # $1=width $2=size -> HINT
+    local h way="" n
+    h=$(host_url); h="${h#http://}"; h="${h#https://}"; h="${h%/}"
+    HINT="$h"
+    if [ "${TOUCH_READY:-0}" = "1" ] && menu_word settings; then
+        way="$MENU_WORD"
+        menu_word2 find && way="$way > $MENU_WORD"
+        str_chars "$h  ·  $way"; n="${STR_N:-99}"
+        [ $(( n * $2 * 52 / 100 )) -le "$1" ] && HINT="$h  ·  $way"
+    fi
+    return 0
+}
+
 draw_zones() {
     # A collector running older firmware sends no Z_GROUP_OUT, and draw_sensors
     # falls back to the fixed keys it does send — so the reader and the
@@ -4197,9 +4494,26 @@ draw_zones() {
     # The outdoor line behind it, on the plate, so the figures are drawn over it.
     [ "${HERO_LINE:-0}" = "1" ] && \
         draw_line HERO "$lx" "${HERO_Y:-38}" "${HEAD_W:-564}" "$(( ${SUB_Y:-180} - ${HERO_Y:-40} ))"
-    draw_text_reg "$lx" "${TOP_Y:-20}" "$lab_sz" "${LAB_INK:-GRAY7}" "$Z_GROUP_OUT"
+    # On a plate it waits for the figures, whose black box reaches up into it.
+    [ -n "${DIM:-}${DRAW_INV:-}" ] || \
+        draw_text_reg "$lx" "${TOP_Y:-20}" "$lab_sz" "${LAB_INK:-GRAY7}" "$Z_GROUP_OUT"
 
     local hero_sz="${HERO_SZ:-84}" hero_y="${HERO_Y:-38}" hx="$lx" sx0="$lx"
+    local big_max="${BIG_SZ:-44}" sub="${Z_SUB:-}" subw="${Z_SUB_ADVW:-0}"
+    if [ -n "${DIM:-}" ]; then
+        # The banner is taller than the heading it stands in for: the figures
+        # give up what it needs from their top, and keep their foot.
+        stale_banner "$lx" "${HEAD_W:-${COL_L_W:-270}}" "$(( hero_y + hero_sz / 5 ))"
+        local cut=$(( BAN_B + 4 - hero_y ))
+        if [ "$cut" -gt 0 ] && [ "$cut" -lt $(( hero_sz / 2 )) ]; then
+            big_max=$(( big_max * (hero_sz - cut) / hero_sz ))
+            hero_sz=$(( hero_sz - cut )); hero_y=$(( hero_y + cut ))
+        fi
+        if [ -n "$sub" ]; then
+            stale_hint "${HEAD_W:-${COL_L_W:-270}}" "${SUB_SZ:-14}"
+            sub="$HINT"; subw=0
+        fi
+    fi
     # NOTHING BESIDE IT, SO IT IS CENTRED in the column, and the line under it
     # with it — as the page's .head.ctr and .sub.ctr. The widths are the
     # collector's; an older one sends none and both stay at the left edge.
@@ -4209,7 +4523,7 @@ draw_zones() {
         [ "${Z_HERO_VADVW:-0}" -gt 0 ] 2>/dev/null && \
             centre_in "$lx" "${HEAD_W:-${COL_L_W:-270}}" "$FIELD_W" && hx="$CENTRE_X"
         centre_in "$lx" "${HEAD_W:-${COL_L_W:-270}}" \
-                  "$(( ${SUB_SZ:-14} * ${Z_SUB_ADVW:-0} / 1000 ))"
+                  "$(( ${SUB_SZ:-14} * subw / 1000 ))"
         sx0="$CENTRE_X"
     fi
     draw_field "$hx" "$hero_y" "$hero_sz" "${Z_HERO_BOLD:-0}" \
@@ -4221,7 +4535,7 @@ draw_zones() {
     # FBInk will not say how wide it drew something and ${#var} counts bytes,
     # which makes "8.4°" five characters long.
     if [ -n "${Z_BIG_VALUE:-}" ]; then
-        local big_sz="${BIG_SZ:-44}"
+        local big_sz="$big_max"
         # As draw_field() drew it: the figures as wide as they came out and
         # the unit at its own small size. Z_HERO_ADVW counted the degree at the
         # headline's full size, which put the slash a long way after it; it is
@@ -4246,8 +4560,10 @@ draw_zones() {
 
     # The 24 h low-to-high and the age, composed by the collector so that the
     # wording, the unit and the rounding are the page's and not this script's.
-    [ -n "${Z_SUB:-}" ] && \
-        draw_text_reg "$sx0" "${SUB_Y:-128}" "${SUB_SZ:-14}" "${LAB_INK:-GRAY7}" "$Z_SUB"
+    [ -n "$sub" ] && \
+        draw_text_reg "$sx0" "${SUB_Y:-128}" "${SUB_SZ:-14}" "${LAB_INK:-GRAY7}" "$sub"
+    [ -n "${DRAW_INV:-}" ] && \
+        draw_text_reg "$lx" "${TOP_Y:-20}" "$lab_sz" "${LAB_INK:-GRAY7}" "$Z_GROUP_OUT"
     zone_done
     # The wall page's rule under the headline's row, which runs the width of
     # the page: the grid and the indoor readings are under it, side by side.
@@ -4302,12 +4618,15 @@ draw_zones() {
             # Widths of 0 (an older collector) leave both at the cell's left
             # edge. The caption's arrow, after it, is counted in with it.
             lcx="$cx"; vcx="$cx"
+            cap_size "$z"
             if [ "$gcols" = "1" ] || [ "${WALL:-0}" = "1" ]; then
                 eval "ladv=\${Z_${z}_LADVW:-0}"
                 # A wall caption is measured as the arrow is placed, with
                 # Bookerly's 15 % (CAP_PCT); the desk's row of one as it was.
-                local lw=$(( ${GRID_LAB_SZ:-10} * ladv * $(cap_pct) / 100000 ))
-                [ -n "$capa" ] && lw=$(( lw + ${GRID_LAB_SZ:-10} * 2 ))
+                local lw=$(( CAP_SZ * ladv * $(cap_pct) / 100000 ))
+                # The arrow's half size of air, and the arrow: draw_arrow()
+                # makes 62 % of what it is asked for, which is 3/2 below.
+                [ -n "$capa" ] && lw=$(( lw + CAP_SZ * 3 / 2 ))
                 [ "$ladv" -gt 0 ] 2>/dev/null || lw=0
                 centre_in "$cx" "$gcw" "$lw"
                 lcx="$CENTRE_X"
@@ -4325,19 +4644,14 @@ draw_zones() {
             if [ "${WALL:-0}" = "1" ] && eval "[ \"\${Z_${z}_LINE:-}\" = 1 ]"; then
                 draw_line "$z" "$cx" "$(( gy + ${GRID_LAB_SZ:-10} + 4 ))" "$(( gcw - 14 ))" "$gvsz"
             fi
-            draw_text_reg "$lcx" "$gy" "${GRID_LAB_SZ:-10}" "${LAB_INK:-GRAY7}" "$lab"
-            if [ -n "$capa" ]; then
-                eval "ladv=\${Z_${z}_LADVW:-0}"
-                # After the caption by its estimate and 15 % more, and half
-                # its size of air: the estimate is the browser's serif, and
-                # the Kindle's Bookerly sets a caption with a unit wider —
-                # by a third of its size the arrow touched "hPa".
-                draw_arrow "$(( lcx + ${GRID_LAB_SZ:-10} * ladv * 115 / 100000 + ${GRID_LAB_SZ:-10} / 2 ))" \
-                           "$(( gy + ${GRID_LAB_SZ:-10} * ${BASELINE_MILLE:-848} / 1000 ))" \
-                           "$(( ${GRID_LAB_SZ:-10} * 3 / 2 ))" "$capa" "${LAB_INK:-GRAY7}"
-            fi
+            # On a plate the value first: its black box is taller than the row
+            # and would cut the caption's feet off.
+            local glate="${DRAW_INV:-}"
+            [ -n "$glate" ] || grid_caption "$z" "$lcx" "$gy" "$lab" "$capa"
             draw_field "$vcx" "$(( gy + ${GRID_LAB_SZ:-10} + 4 ))" "$gvsz" \
                        "$bold" "$val" "$unit" "$arrow" "$vadv" "$uadv" "$ink"
+            [ -z "$glate" ] || grid_caption "$z" "$lcx" "$gy" "$lab" "$capa"
+            zone_under "$gvsz"
             zone_done
             gi=$((gi + 1))
         done
@@ -4425,17 +4739,17 @@ draw_zones() {
             elif [ "$vcol" = "1" ]; then
                 cx="$rx"; vsz="$small"
                 if [ "$i" = "1" ]; then y="$small_y"; else y="$low_y"; fi
-                in_caption "$cx" "$y" "$rw" "$vsz" "$lab"
+                in_caption "$cx" "$y" "$rw" "$vsz" "$lab" "$z"
             elif [ "$col" = "1" ]; then
                 cx=$(( rx + w1 )); vsz="$small"
                 if [ "$i" = "1" ]; then y="$small_y"; else y="$low_y"; fi
-                in_caption "$cx" "$y" "$(( rw - w1 ))" "$vsz" "$lab"
+                in_caption "$cx" "$y" "$(( rw - w1 ))" "$vsz" "$lab" "$z"
             elif [ "$stack" = "1" ]; then
                 cx=$(( rx + (i - 1) * cw )); vsz="$small"; y="$small_y"
-                in_caption "$cx" "$y" "$cw" "$vsz" "$lab"
+                in_caption "$cx" "$y" "$cw" "$vsz" "$lab" "$z"
             else
                 cx=$(( rx + w1 + (i - 1) * cw )); vsz="$small"; y="$small_y"
-                in_caption "$cx" "$y" "$cw" "$vsz" "$lab"
+                in_caption "$cx" "$y" "$cw" "$vsz" "$lab" "$z"
             fi
             # The wall page's column: the captions at its left edge, as the
             # heading, and each value centred in it.
@@ -4447,6 +4761,8 @@ draw_zones() {
             fi
             draw_field "$cx" "$y" "$vsz" "$bold" "$val" "$unit" "$arrow" \
                        "$vadv" "$uadv" "$ink"
+            in_caption_late
+            zone_under "$vsz"
             zone_done
             i=$((i + 1))
         done
@@ -4464,8 +4780,22 @@ draw_zones() {
 # anything first, and the page it stops appearing on is the one that ought to
 # warn about it.
 draw_battery_badge() {
-    [ "${OUT_BATT_WARN:-0}" = "1" ] || return 0
+    [ "${OUT_BATT_WARN:-0}" = "1" ] && [ -z "${DIM:-}" ] || return 0
     draw_image "$ICON_DIR/fc_batt.bmp" "$BATT_X" "$BATT_Y"
+}
+
+# The readings as they stand: as they are, or grey and dated when the
+# collector has stopped answering.
+draw_readings() {
+    if data_stale; then
+        DIM=GRAY8; OFFLINE_SHOWN=1
+        draw_sensors_body
+        DIM=""
+    else
+        OFFLINE_SHOWN=0
+        draw_sensors_body
+    fi
+    return 0
 }
 
 # The layout the collector describes, or the fixed one it used to.
@@ -4482,7 +4812,9 @@ draw_sensors_body() {
     # else. The caller shows the offline page instead.
     [ -n "${OUT_TEMP:-}" ] || return 1
 
-    draw_text_reg "$LAB_OUT_X" "$LAB_OUT_Y" "$LAB_SZ" "GRAY7" "$LBL_OUTSIDE"
+    if [ -n "${DIM:-}" ]; then stale_banner "$LAB_OUT_X" "${COL_L_W:-270}" "$LEGACY_HERO_Y"
+    else draw_text_reg "$LAB_OUT_X" "$LAB_OUT_Y" "$LAB_SZ" "GRAY7" "$LBL_OUTSIDE"
+    fi
     draw_battery_badge
     draw_text_bold "$LEGACY_HERO_X" "$LEGACY_HERO_Y" "$LEGACY_HERO_SZ" "BLACK" "${OUT_TEMP}°"
 
@@ -4625,6 +4957,12 @@ draw_chart_axis() {
     while [ "$k" -le 4 ]; do
         eval "lab=\${CH_H${k}:-}; w=\${CH_H${k}W:-0}"
         if [ -n "$lab" ]; then
+            # The right-hand edge is when the line was fetched, and only "now"
+            # while that is so.
+            if [ "$k" -eq 4 ] && data_stale && [ -n "${LAST_OK:-}" ]; then
+                since_text; lab="$SINCE"
+                str_chars "$lab"; w=$(( ${STR_N:-5} * 460 ))
+            fi
             w=$(( sz * w / 1000 ))
             if [ "$k" -eq 4 ]; then
                 x=$(( GR_X + CH_R - w ))
@@ -4693,6 +5031,24 @@ draw_chart_body() {
 # ── Forecast, week strip and footer ──────────────────────────────────────────
 # None of it is a sensor reading, so none of it is a slot: the forecast comes
 # from an API, the week strip from the clock, and the footer is a constant.
+# How old the forecast is NOW: what the collector said when it was asked, and
+# the time since. Its own words for it (FC_AGE) stood still through an outage,
+# and "8 min" was what a day-old forecast went on claiming.
+fc_age() {
+    local m
+    case "${FC_AGE_MIN:-}" in ''|*[!0-9]*) return 0 ;; esac
+    [ "${DATA_EPOCH:-0}" -gt 0 ] 2>/dev/null || return 0
+    epoch_now
+    m=$(( (EPOCH - DATA_EPOCH) / 60 ))
+    [ "$m" -gt 0 ] || return 0
+    m=$(( m + FC_AGE_MIN ))
+    if   [ "$m" -lt 60 ];   then tr_own "$m min" "$m мин"
+    elif [ "$m" -lt 2880 ]; then tr_own "$(( m / 60 )) h" "$(( m / 60 )) ч"
+    else                         tr_own "$(( m / 1440 )) days" "$(( m / 1440 )) дни"
+    fi
+    FC_AGE="$TR"
+}
+
 draw_forecast_body() {
     # NOT EVEN THE RULE on the standalone page: RULE3_Y is the week heading's
     # own rule there, and a second hairline one pixel above it is a two-pixel
@@ -4747,15 +5103,18 @@ draw_forecast_body() {
         else
             draw_text_reg "$FC_TEXT_X" "$ty" "$tsz" "BLACK" "$FC_SUMMARY"
         fi
-        draw_text_bold "$FC_TEMP_X" "$FC_TEMP_Y" "$FC_TEMP_SZ" "BLACK" "${FC_HIGH}°/${FC_LOW}°"
+        if [ -n "${FC_HIGH:-}" ] && [ -n "${FC_LOW:-}" ]; then
+            draw_text_bold "$FC_TEMP_X" "$FC_TEMP_Y" "$FC_TEMP_SZ" "BLACK" "${FC_HIGH}°/${FC_LOW}°"
+        fi
         # THE AGE BELONGS ON THIS LINE. The page draws "вятър 5 km/h · 8 мин"
         # and the panel drew only the wind, so the one thing that says whether
         # to believe a forecast — how old it is — was on the screen nobody
         # looks at. Formatted by the collector (FC_AGE), like every other
         # string, so the wording follows the language setting.
         local fc_sub=""
+        fc_age
         if [ -n "$FC_WIND" ] && [ "$FC_WIND" != "0" ]; then
-            fc_sub="$LBL_WIND ${FC_WIND} km/h"
+            fc_sub="$LBL_WIND ${FC_WIND} ${LBL_KMH:-km/h}"
         fi
         if [ -n "$FC_AGE" ]; then
             if [ -n "$fc_sub" ]; then fc_sub="$fc_sub · $FC_AGE"
@@ -4765,7 +5124,7 @@ draw_forecast_body() {
             # Beside the icon, one to a line: "вятър", "4 km/h", the age.
             local wy="$FC_WIND_Y" wl wn=""
             [ -n "$FC_WIND" ] && [ "$FC_WIND" != "0" ] && wn=1
-            for wl in "${wn:+$LBL_WIND}" "${wn:+$FC_WIND km/h}" "$FC_AGE"; do
+            for wl in "${wn:+$LBL_WIND}" "${wn:+$FC_WIND ${LBL_KMH:-km/h}}" "$FC_AGE"; do
                 [ -n "$wl" ] || continue
                 draw_text_reg "$FC_WIND_X" "$wy" "$FC_WIND_SZ" "GRAY4" "$wl"
                 wy=$(( wy + FC_WIND_SZ * 4 / 3 ))
@@ -4933,8 +5292,10 @@ draw_week() {
             # black ran past the plate's foot: a narrower step under today.
             # The white under the cell goes back, down to the footer, whose
             # rule and text are drawn after this.
+            # On its side, down to the rule under the top row.
             wk_under=$(( ${FOOT_Y:-0} - WK_Y - WK_CELL_H ))
-            [ "${LAND:-0}" != "1" ] && [ "$wk_under" -gt 0 ] && \
+            [ "${LAND:-0}" = "1" ] && wk_under=$(( ${TOPROW_Y:-0} - WK_Y - WK_CELL_H ))
+            [ "$wk_under" -gt 0 ] && \
                 fill_rect "$wk_x" "$(( WK_Y + WK_CELL_H ))" "$WK_CELL_W" "$wk_under" WHITE
         elif [ "$i" = "$WK_TODAY" ]; then
             # Minimal: today's name black, its date bold, a bar under it.
@@ -5085,13 +5446,11 @@ redraw_sensors() {
     # them, unchanged, every five minutes for as long as the collector stayed
     # down: the only thing on the panel that could have said otherwise was the
     # age inside Z_SUB, which is part of the payload and was frozen with it. A
-    # dead collector and a calm afternoon looked identical.
-    if data_stale; then
-        redraw_offline "$1"
-        return 0
-    fi
+    # dead collector and a calm afternoon looked identical. draw_readings()
+    # puts them in grey under the time they are from.
+    day_local
     fill_rect "$Z_SENS_X" "$Z_SENS_Y" "$Z_SENS_W" "$Z_SENS_H" WHITE
-    draw_sensors_body
+    draw_readings
     if [ "${LAND:-0}" = "1" ] && [ "${Z_TOP_H:-0}" -gt 0 ] 2>/dev/null; then
         # The clock is in the top row on its side, with the week strip — and
         # ONE refresh for both, so a flashing tier flashes once.
@@ -5109,11 +5468,10 @@ redraw_sensors() {
 
 # The landscape page's top row: the clock, the week strip, the rule under them.
 draw_top_row() {
-    # $1=HH:MM, or empty for the row without the clock (the offline page,
-    # where the readings the clock stands with are not drawn)
+    # $1=HH:MM
     [ "${LAND:-0}" = "1" ] || return 0
     [ "${Z_TOP_H:-0}" -gt 0 ] 2>/dev/null || return 0
-    [ -n "$1" ] && draw_clock "$1"
+    draw_clock "$1"
     [ "${SHOW_WEEK:-1}" = "1" ] && draw_week
     draw_hline "${FOOT_RULE_X:-18}" "$TOPROW_Y" "${FOOT_RULE_W:-764}" "GRAYA"
 }
@@ -5130,15 +5488,13 @@ redraw_chart() {
     # readings above run straight into what is under them, and a refresh of a
     # zero-height region is not a refresh FBInk promises to keep small.
     [ "${Z_CHART_H:-0}" -gt 0 ] 2>/dev/null || return 0
-    # On its side the offline notice runs across the chart's half of the band
-    # too, and it stays until the collector answers.
-    [ "${LAND:-0}" = "1" ] && data_stale && return 0
     fill_rect "$Z_CHART_X" "$Z_CHART_Y" "$Z_CHART_W" "$Z_CHART_H" WHITE
     draw_chart_body
     refresh_zone "$Z_CHART_X" "$Z_CHART_Y" "$Z_CHART_W" "$Z_CHART_H" 0
 }
 
 redraw_forecast() {
+    day_local
     fill_rect "$Z_FC_X" "$Z_FC_Y" "$Z_FC_W" "$Z_FC_H" WHITE
     draw_forecast_body
     # The wall page's clock is inside this rectangle, beside the forecast:
@@ -5147,57 +5503,68 @@ redraw_forecast() {
     refresh_zone "$Z_FC_X" "$Z_FC_Y" "$Z_FC_W" "$Z_FC_H" 0
 }
 
-# What the panel shows when the collector cannot be reached. In the READINGS
-# zone, deliberately: the startup message used to be drawn at y=380, which is
-# inside the chart rectangle, so the chart tier cleared the explanation off the
-# screen fifteen minutes later and left nothing in its place.
+# What the panel shows when there is NOTHING TO SHOW: no payload has ever
+# parsed, on this run or in the cache. With one, an outage is the last readings
+# in grey — draw_readings().
 #
-# The chart and the forecast below are left alone — a stale page with a reason
-# on it beats a blank one.
+# Under the clock, across the page and in a size that can be read from where
+# the panel hangs: it used to start at the clock's height, and the address ran
+# underneath the time.
 redraw_offline() {
     # $1=HH:MM
     # THE ONE MESSAGE THAT CANNOT BE FETCHED WHEN IT IS NEEDED. Every other
     # string on this panel comes from /kindle/data in whatever language the
     # collector is set to; this one is drawn precisely because the collector
     # cannot be reached. So it uses the wording the LAST successful fetch left
-    # behind — which is every outage after the first contact — and falls back
-    # to English before that, on a panel nobody has set a language on yet.
-    local y=$(( Z_OFF_Y + Z_OFF_H / 3 ))
-    fill_rect "$Z_OFF_X" "$Z_OFF_Y" "$Z_OFF_W" "$Z_OFF_H" WHITE
-    draw_text_bold "${OFF_X:-40}" "$y" "${OFF_SZ:-26}" "BLACK" \
-                   "${LBL_OFFLINE:-Cannot reach} $(host_url)"
-    local y2=$(( y + ${OFF_SZ:-26} + 12 ))
-    draw_text_reg "${OFF_X:-40}" "$y2" \
-                  "${OFF_SUB_SZ:-16}" "GRAY5" \
-                  "${LBL_OFFLINE_HINT:-Check WiFi, or KUAL > Settings > Find collector}"
+    # behind, and falls back to English before that, on a panel nobody has set
+    # a language on yet.
+    local x="${OFF_X:-40}" y="$Z_OFF_Y" bot=$(( Z_OFF_Y + Z_OFF_H ))
+    local sz=$(( ${OFF_SZ:-26} * 3 / 2 )) ssz=$(( ${OFF_SUB_SZ:-16} * 5 / 4 )) hint=""
+    # Below the clock when it stands over this rectangle: upright and not on
+    # the wall page, whose clock is at the foot.
+    if [ "${LAND:-0}" != "1" ] && [ "${WALL:-0}" != "1" ] && [ "${SHOW_CLOCK:-1}" = "1" ]; then
+        y=$(( Z_CLOCK_Y + Z_CLOCK_H ))
+    fi
+    # Nothing else is on this page, so it has the rest of the height as well.
+    [ "$HAVE_DATA" = "0" ] && bot="$ZH"
+    y=$(( y + 14 ))
+    fill_rect "$Z_OFF_X" "$Z_OFF_Y" "$Z_OFF_W" "$(( bot - Z_OFF_Y ))" WHITE
+    tr_own "Cannot reach" "Няма връзка с"
+    off_line "$x" "$y" "$sz" "${LBL_OFFLINE:-$TR}" BLACK bold;  y=$(( y + OFF_H ))
+    off_line "$x" "$y" "$sz" "$(host_url)" BLACK bold;          y=$(( y + OFF_H + ssz / 2 ))
+    tr_own "Check WiFi, or KUAL > Settings > Find collector" \
+           "Проверете WiFi, или KUAL > Settings > Find collector"
+    off_line "$x" "$y" "$ssz" "${LBL_OFFLINE_HINT:-$TR}" GRAY4; y=$(( y + OFF_H ))
 
-    # ── And the two things that hint could not say ──────────────────────────
-    # WHEN IT LAST WORKED, which is the difference between a collector that
-    # went down a minute ago and a panel that has been showing the same
-    # numbers since Tuesday — and the route to the search that does NOT go
-    # through the launcher, named with the reader's own word for the button,
-    # because GUI_STOP takes KUAL away and this is the page that reader sees.
-    local y3=$(( y2 + ${OFF_SUB_SZ:-16} + 8 )) hint=""
+    # The route to the search that does NOT go through the launcher, named
+    # with the reader's own words for the buttons, because GUI_STOP takes KUAL
+    # away and this is the page that reader sees.
     if [ "${TOUCH_READY:-0}" = "1" ] && menu_word settings; then
         hint="$MENU_WORD"
-        list_at "${MENU_LBL2:-Find|Next|Battery|Info|Back}" 0
-        [ -n "$LIST_ITEM" ] && hint="$hint > $LIST_ITEM"
+        menu_word2 find && hint="$hint > $MENU_WORD"
+        off_line "$x" "$y" "$ssz" "$hint" GRAY4
     fi
-    if [ -n "${LAST_OK:-}" ]; then
-        if [ -n "$hint" ]; then hint="$hint   ($LAST_OK)"
-        else                    hint="($LAST_OK)"
-        fi
-    fi
-    [ -n "$hint" ] &&
-        draw_text_reg "${OFF_X:-40}" "$y3" "${OFF_SUB_SZ:-16}" "GRAY7" "$hint"
 
     draw_clock "$1"
-    refresh_zone "$Z_OFF_X" "$Z_OFF_Y" "$Z_OFF_W" "$Z_OFF_H" 0
+    refresh_zone "$Z_OFF_X" "$Z_OFF_Y" "$Z_OFF_W" "$(( bot - Z_OFF_Y ))" 0
     # On its side the clock is above this rectangle, in the top row; on the
     # wall page, below it in the band at the foot.
     { [ "${LAND:-0}" = "1" ] || [ "${WALL:-0}" = "1" ]; } && [ "${SHOW_CLOCK:-1}" = "1" ] &&
         refresh_zone "$Z_CLOCK_X" "$Z_CLOCK_Y" "$Z_CLOCK_W" "$Z_CLOCK_H" 0
     return 0
+}
+# One line of it, no larger than the page's width takes.
+off_line() {
+    # $1=x $2=y $3=size $4=text $5=pen $6="bold" -> OFF_H, the line's height
+    local sz="$3" fit
+    str_chars "$4"
+    fit=$(( (Z_OFF_W - 2 * $1) * 100 / (${STR_N:-1} * 56 + 1) ))
+    [ "$fit" -lt "$sz" ] && sz="$fit"
+    [ "$sz" -lt 11 ] && sz=11
+    if [ "${6:-}" = "bold" ]; then draw_text_bold "$1" "$2" "$sz" "$5" "$4"
+    else                           draw_text_reg  "$1" "$2" "$sz" "$5" "$4"
+    fi
+    OFF_H=$(( sz * 4 / 3 ))
 }
 
 # The whole page, one flashing refresh at the end. This is the tier that
@@ -5205,28 +5572,41 @@ redraw_offline() {
 redraw_all() {
     # $1=HH:MM  $2=0 for a full redraw that does not flash
     FACE_CHANGED=0
+    day_local
     clear_screen
-    # A COLD START MAY HAVE NOTHING TO PUT IN THE READINGS. cache_load leaves a
-    # page with a chart, a forecast and a week strip and readings whose ages
-    # were computed before the reader was switched off; drawing those as if
-    # they were current is the one thing this page must not do.
-    if ! data_stale; then
-        draw_sensors_body
-        if [ "${LAND:-0}" = "1" ]; then draw_top_row "$1"; else draw_clock "$1"; fi
-    fi
-    # The week strip is the date, and stands without the readings — with the
-    # rule under the row, which is drawn with it.
-    data_stale && [ "${LAND:-0}" = "1" ] && draw_top_row ""
+    draw_readings
+    if [ "${LAND:-0}" = "1" ]; then draw_top_row "$1"; else draw_clock "$1"; fi
     draw_chart_body
     draw_forecast_body
-    if ! data_stale; then
-        if [ "${2:-1}" = "1" ]; then refresh_screen; else refresh_screen_plain; fi
-        return 0
-    fi
-    # The readings zone carries the reason, and issues its own refresh — so the
-    # screen-wide one is spent first and the zone repaint lands on top of it.
     if [ "${2:-1}" = "1" ]; then refresh_screen; else refresh_screen_plain; fi
-    redraw_offline "$1"
+    return 0
+}
+
+# ── A day that has turned over ───────────────────────────────────────────────
+#
+# THE DATE ON THE PAGE IS THE COLLECTOR'S, fetched with the readings, so a page
+# last fetched at 23:58 went on marking yesterday until the forecast tier came
+# round. The minute the reader's own date changes both are fetched and drawn,
+# and up to twice more in case the collector's clock is a little behind.
+DAY_WAS=""
+DAY_TRIES=0
+day_tiers() {
+    # Adds to TIERS. A whole-page tier does it all already.
+    local d
+    d=$(date '+%u')
+    if [ "$d" != "$DAY_WAS" ]; then
+        [ -n "$DAY_WAS" ] && DAY_TRIES=3
+        DAY_WAS="$d"
+    elif [ "$DAY_TRIES" -gt 0 ] && [ "${WK_TODAY:-}" = "$(( d - 1 ))" ]; then
+        DAY_TRIES=0
+    fi
+    [ "$DAY_TRIES" -gt 0 ] || return 0
+    DAY_TRIES=$(( DAY_TRIES - 1 ))
+    case " $TIERS " in
+        *" full "*) DAY_TRIES=0 ;;
+        *) case " $TIERS " in *" sensors "*) ;; *) TIERS="sensors $TIERS" ;; esac
+           case " $TIERS " in *" forecast "*) ;; *) TIERS="$TIERS forecast" ;; esac ;;
+    esac
     return 0
 }
 
@@ -5763,6 +6143,7 @@ while true; do
         TIERS=$(plan_minute "$MINUTE")
     fi
     LAST_MINUTE="$MINUTE"
+    day_tiers
 
     # The clock is drawn from the reader's own clock, so most minutes need no
     # network at all — which is the whole of where the battery goes.
@@ -5823,6 +6204,12 @@ while true; do
     case " $TIERS " in
         *" sensors "*|*" forecast "*|*" chart "*) fetch_data && load_data ;;
     esac
+    # The collector is back, and the page is half from before it went: every
+    # zone at once, with the chart of the time in between.
+    if [ "${OFFLINE_SHOWN:-0}" = "1" ] && ! data_stale; then
+        fetch_graph
+        FACE_CHANGED=1
+    fi
     # A new face from the collector: every zone at once, see load_data().
     if [ "${FACE_CHANGED:-0}" = "1" ]; then
         if quiet_now; then redraw_all "$NOW_TIME" 0

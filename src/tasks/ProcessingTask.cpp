@@ -6,6 +6,7 @@
 #include "../pipeline/DataPipeline.h"
 #ifdef FEATURE_KINDLE_DASHBOARD
 #  include "../pipeline/TrendRing.h"
+#  include "../web/KindleDashboard.h"   // kindleNoteReading
 #endif
 #include "../core/SensorTypes.h"
 #include "../alerts/AlertEngine.h"
@@ -121,6 +122,9 @@ void processingTaskFunc(void* /*param*/) {
         // measured. This is the chart where an outage stops being a gap.
         if (r.quality != QUALITY_ERROR) {
             trendRing.add(r);
+            // The dashboard's own copy of what its places show, which the web
+            // ring forgets within minutes.
+            if (!backfilled) kindleNoteReading(r);
         }
 #endif
 

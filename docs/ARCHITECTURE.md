@@ -786,8 +786,8 @@ synchronised node.
 |---|---|---|---|
 | GET | `/api/kindle/config` | read | How `/kindle` is drawn, plus its build-time width |
 | POST | `/api/kindle/config` | CSRF | Face, weight, clock style, formats, which blocks are drawn (the clock too), the page's shape, its rotation (the FBInk panel's and the browser page's apart), and how often the FBInk reader sets its clock |
-| GET | `/api/kindle/slots` | read | What is in each of the eleven places, plus the layout's own vocabulary |
-| POST | `/api/kindle/slots` | CSRF | Replace the whole layout (JSON body) |
+| GET | `/api/kindle/slots` | read | What is in each of the eleven places, plus the layout's own vocabulary; 503 until they have been read |
+| POST | `/api/kindle/slots` | CSRF | Replace the whole layout (JSON body); 503 until the stored one has been read |
 | GET | `/api/kindle/pkg` | read | The Kindle dashboard package on the SD card, whether it is offered, and every reader seen with its version and update status (`docs/KINDLE_UPDATE.md` §2) |
 | POST | `/api/kindle/pkg` | CSRF | `action=offer` / `stop` offering the package to the readers, or `delete` it (form) |
 | POST | `/api/kindle/pkg/upload` | CSRF | Upload a Kindle dashboard package (multipart, field `pkg`: `esp32dash-kindle-<version>.tar`); checked, then stored unoffered |
