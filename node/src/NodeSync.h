@@ -353,12 +353,18 @@ public:
     /// A long interval must not turn one lost POST into "15 minutes of silence".
     static const uint8_t  MIN_FAILS      = 3;
 
-    void answered(uint32_t nowMs) { _answerMs = _sinceMs = nowMs; _fails = 0; }
-    void silent() { if (_fails < 255) _fails++; }
+    void answered() { _fails = 0; }
+    /// Counted from the first POST nobody answered, not from the last answer:
+    /// after a day without WiFi the first few failures would otherwise restart
+    /// the node just as it is about to deliver that day's queue.
+    void silent(uint32_t nowMs) {
+        if (_fails == 0) _quietMs = _sinceMs = nowMs;
+        if (_fails < 255) _fails++;
+    }
 
     Action check(bool connected, uint32_t nowMs, uint32_t maxBlock) {
         if (_fails < MIN_FAILS) return Nothing;
-        const uint32_t quiet = nowMs - _answerMs;   // wrap-safe
+        const uint32_t quiet = nowMs - _quietMs;   // wrap-safe
         if (quiet >= RESTART_MS) return Restart;
         if (quiet >= LOW_RESTART_MS && maxBlock < LOW_BLOCK) return Restart;
         if (connected && (uint32_t)(nowMs - _sinceMs) >= REASSOC_MS) {
@@ -369,7 +375,7 @@ public:
     }
 
 private:
-    uint32_t _answerMs = 0;
+    uint32_t _quietMs = 0;
     uint32_t _sinceMs  = 0;
     uint8_t  _fails    = 0;
 };

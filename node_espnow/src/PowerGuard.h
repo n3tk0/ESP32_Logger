@@ -20,6 +20,10 @@
 namespace enpower {
 
 static const uint16_t CUTOFF_MV = 3200;
+/// Below this it is not the cell that was measured: the regulator would not be
+/// running the chip. A pin with no divider on it floats at anything, and must
+/// not put a healthy node to sleep for good.
+static const uint16_t IMPLAUSIBLE_MV = 2500;
 static const uint16_t SLEEP_S   = 3600;
 static const uint8_t  CRASHES   = 3;
 
@@ -43,7 +47,7 @@ static inline Verdict onStart(Start why, uint8_t& crashes, bool battery) {
 
 /// `mv` 0 = no divider fitted, or not a battery's voltage: never a reason.
 static inline bool tooLow(uint16_t mv, bool battery) {
-    return battery && mv != 0 && mv < CUTOFF_MV;
+    return battery && mv >= IMPLAUSIBLE_MV && mv < CUTOFF_MV;
 }
 
 }  // namespace enpower

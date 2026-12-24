@@ -392,7 +392,7 @@ on a battery only (`node_espnow/src/PowerGuard.h`):
 
 | | |
 |---|---|
-| measured under **3.2 V** | sleeps an hour without measuring or transmitting, looks again |
+| measured under **3.2 V** (and over 2.5 V, below which the reading is not the cell's) | sleeps an hour without measuring or transmitting, looks again |
 | after a brownout reset | sleeps an hour first |
 | three crashes in a row | sleeps an hour, then one try an hour |
 | a wake longer than 90 s | cut off; counted as unanswered |

@@ -480,8 +480,8 @@ static void test_the_setup_network_opens_rarely() {
 static void test_a_silent_link_is_joined_again_then_restarted() {
     const uint32_t MIN = 60000;
     LinkWatch w;
-    w.answered(0);
-    for (int i = 0; i < 3; i++) w.silent();
+    w.answered();
+    for (int i = 0; i < 3; i++) w.silent(0);
     CHECK(w.check(true, 14 * MIN, 30000) == LinkWatch::Nothing);
     CHECK(w.check(false, 15 * MIN, 30000) == LinkWatch::Nothing);   // ensureWifi() is at it
     CHECK(w.check(true, 15 * MIN, 30000) == LinkWatch::Reassociate);
@@ -493,9 +493,16 @@ static void test_a_silent_link_is_joined_again_then_restarted() {
 
     // One lost POST at a long interval is not a dead link.
     LinkWatch slow;
-    slow.answered(0);
-    slow.silent();
+    slow.answered();
+    slow.silent(0);
     CHECK(slow.check(true, 60 * MIN, 30000) == LinkWatch::Nothing);
+
+    // Two days without WiFi, so no POSTs; then the collector is still starting.
+    // The node holds two days of readings and must not restart over it.
+    LinkWatch back;
+    back.answered();
+    for (uint32_t i = 0; i < 3; i++) back.silent((2880 + i) * MIN);
+    CHECK(back.check(true, 2883 * MIN, 1000) == LinkWatch::Nothing);
 }
 
 static void test_three_crashes_start_without_sensors() {

@@ -658,8 +658,8 @@ static PostResult postBatch(bool withLive) {
     s_linkStatus.lastCode = (int16_t)code;
     // Any status, a 401 included: the link carries. What only a silent link
     // needs is a new association (NodeSync::LinkWatch).
-    if (code > 0) s_linkWatch.answered(millis());
-    else          s_linkWatch.silent();
+    if (code > 0) s_linkWatch.answered();
+    else          s_linkWatch.silent(millis());
     body = String();   // the request is gone; give its ~3.8 KB back before the reply
     const String reply = (code > 0) ? http.getString() : String();
     http.end();

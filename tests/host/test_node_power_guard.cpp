@@ -27,6 +27,8 @@ static void test_three_crashes_then_one_try_an_hour() {
 
 static void test_the_cutoff_needs_a_measured_voltage() {
     CHECK(!tooLow(0, true));       // no divider fitted
+    CHECK(!tooLow(1800, true));    // a floating pin
+    CHECK(tooLow(2500, true));
     CHECK(tooLow(3199, true));
     CHECK(!tooLow(3200, true));
     CHECK(!tooLow(3000, false));   // mains
