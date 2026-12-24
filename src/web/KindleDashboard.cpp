@@ -671,7 +671,9 @@ static void kdBanner(KdBanner& b, const KindleConfig& skin, uint32_t now) {
     const float v     = press ? kdPressureValue(c.last, skin.pressureUnit) : c.last;
     const char* unit  = press ? kdPressureUnitLabel(skin.pressureUnit) : st && st->unit ? st->unit : "";
     if (alertOpIsChange(c.op)) {
-        kdAlertMovedText(b.sub, sizeof(b.sub), c.op == AOP_DROP, v, unit, c.windowS);
+        // A storm is a tenth of an inch of mercury: that unit needs three.
+        kdAlertMovedText(b.sub, sizeof(b.sub), c.op == AOP_DROP, v,
+                         press ? kdPressureDecimals(skin.pressureUnit) + 1 : 1, unit, c.windowS);
         return;
     }
     snprintf(b.sub, sizeof(b.sub), "%s %.*f%s%s", st ? st->label() : c.metric,

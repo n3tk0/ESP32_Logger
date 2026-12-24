@@ -1688,7 +1688,7 @@
       q("rc-sensor").addEventListener("change", function () { fillMetrics(); });
       q("rc-metric").addEventListener("change", show);
       q("rc-op").addEventListener("change", show);
-      q("rc-del").addEventListener("click", function () { row.remove(); count(); addBtn.focus(); });
+      q("rc-del").addEventListener("click", function () { ov._touched = true; row.remove(); count(); addBtn.focus(); });
       count();
     }
     function count() {
@@ -1696,6 +1696,7 @@
       addBtn.hidden = list.children.length >= ALERT_MAX_CONDS;
     }
     addBtn.addEventListener("click", function () {
+      ov._touched = true;
       // The next one is most often about the same sensor.
       var last = list.lastElementChild.querySelector(".rc-sensor").value;
       addCond({ sensor: last });
@@ -1718,6 +1719,7 @@
     ov.querySelectorAll("[data-ready]").forEach(function (b) {
       b.addEventListener("click", function () {
         var ready = ALERT_READY[+b.dataset.ready];
+        ov._touched = true;
         var all = ready.conds.map(function (c) { return c.metric; });
         list.innerHTML = "";
         ready.conds.forEach(function (c) {

@@ -4450,6 +4450,15 @@ banner() {
     # About 0.6 of the size a letter in the bold faces, capitals and Cyrillic
     # alike; measured by letters because FBInk will not say.
     str_chars "$txt"; n="${STR_N:-1}"; [ "$n" -gt 0 ] || n=1
+    # Too long for the smallest type: whole words go from its end, or it would
+    # run on past the plate. By words, because the shell here cuts by bytes.
+    pad=$(( ($2 - 12) * 10 / 66 )); [ "$pad" -gt 8 ] || pad=8
+    if [ "$n" -gt "$pad" ]; then
+        while [ "$n" -gt $(( pad - 3 )) ] && [ "${txt% *}" != "$txt" ]; do
+            txt="${txt% *}"; txt="${txt% ·}"; str_chars "$txt"; n="$STR_N"
+        done
+        txt="$txt..."; n=$(( n + 3 ))
+    fi
     sz=$(( ($2 - 12) * 10 / (n * 6) ))
     pad=$(( 36 * ${ZW:-600} / 600 ))
     [ "${LAND:-0}" = "1" ] && pad=$(( 36 * ${ZH:-600} / 600 ))

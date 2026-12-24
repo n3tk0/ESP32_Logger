@@ -517,6 +517,8 @@ with sync_playwright() as pw:
     pg.click('[data-ready="0"]')
     check(rows() == [["yard", "pressure", "drop", "3.6", "10800"], ["yard", "humidity", ">", "70"]],
           "Storm coming: pressure falling and damp air, from the sensor outside (%s)" % rows())
+    pg.mouse.click(5, 400)
+    check(pg.locator("#rule-modal").count() == 1, "a click beside it does not throw a ready-made rule away")
     pg.click('[data-ready="3"]')
     check(rows() == [["hall", "humidity", ">", "60"], ["yard", "dew_point", "<", "10"]] and pg.input_value("#rule-duration") == "1800",
           "Damp indoors: the room's humidity and the dew point outside (%s)" % rows())

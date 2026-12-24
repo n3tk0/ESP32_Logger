@@ -164,7 +164,8 @@ private:
 
     // ---- Helpers ------------------------------------------------------------
     AlertTrend* _trendFor(const char* sensor, const char* metric) const;
-    void  _syncTrends();           // make and drop histories to fit _rules
+    bool  _trendsMissing = false;  // one of them found no memory
+    bool  _syncTrends();           // make and drop histories to fit _rules
     static AlertValues _measured(const Rule& rule);
     void  _dispatch(const Rule& rule, uint32_t ts);
     void  _pushToast(const Rule& rule, uint32_t ts);

@@ -3310,6 +3310,10 @@ check "$?" "  and the page is drawn whole when one begins or ends"
   HEAD_W=0; HEAD_W=""; reset_log; ALERT_MSG="Затвори прозорците"; redraw_all "12:35" 0
   grep -q -- "--	Затвори прозорците" "$FBINK_LOG" || exit 7
   grep -q -- "--	-4.2 hPa" "$FBINK_LOG" && exit 8
+  # Two long names in a narrow column: whole words go, and the rest fits.
+  reset_log; banner 18 270 90 "Много влажно в спалнята горе · Затвори прозорците към улицата" ""
+  grep -q -- "--	Много влажно в спалнята горе\.\.\." "$FBINK_LOG" || exit 13
+  grep -q "улицата" "$FBINK_LOG" && exit 14
   # On a black headline it is drawn after the figures, its plate still black.
   Z_HERO_INV=1; reset_log; redraw_all "12:35" 0
   [ "$(grep -n -- "--	Затвори прозорците" "$FBINK_LOG" | tail -1 | cut -d: -f1)" -gt \

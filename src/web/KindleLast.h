@@ -85,11 +85,11 @@ inline void kdAlertChangeText(char* out, size_t n, bool drop, float by, uint32_t
 }
 
 /// And how far it has moved, for the strip across the top: "-4.2 hPa in 3 h".
-inline void kdAlertMovedText(char* out, size_t n, bool drop, float by, const char* unit,
-                             uint32_t windowS) {
+inline void kdAlertMovedText(char* out, size_t n, bool drop, float by, int decimals,
+                             const char* unit, uint32_t windowS) {
     const unsigned mins = windowS / 60;
     const bool part = mins % 60 != 0;
-    snprintf(out, n, "%c%.1f%s%s %s %u %s", drop ? '-' : '+', (double)by,
+    snprintf(out, n, "%c%.*f%s%s %s %u %s", drop ? '-' : '+', decimals, (double)by,
              strncmp(unit, "\xC2\xB0", 2) == 0 || !unit[0] ? "" : " ", unit, KD_T("in", "за"),
              part ? mins : mins / 60, part ? KD_T("min", "мин") : KD_T("h", "ч"));
 }

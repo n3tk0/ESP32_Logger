@@ -115,9 +115,11 @@ static void test_alert_words() {
     kdAlertChangeText(b, sizeof(b), true,  3.6f, 10800);  CHECK_STREQ(b, KD_T("-3.6/3h", "-3.6/3ч"));
     kdAlertChangeText(b, sizeof(b), false, 10.0f, 1800);  CHECK_STREQ(b, KD_T("+10/30m", "+10/30м"));
     char m[40];
-    kdAlertMovedText(m, sizeof(m), true, 4.24f, "hPa", 10800);
+    kdAlertMovedText(m, sizeof(m), true, 4.24f, 1, "hPa", 10800);
     CHECK_STREQ(m, KD_T("-4.2 hPa in 3 h", "-4.2 hPa за 3 ч"));
-    kdAlertMovedText(m, sizeof(m), false, 3.0f, "\xC2\xB0", 1800);
+    kdAlertMovedText(m, sizeof(m), true, 0.0472f, 3, "inHg", 10800);
+    CHECK_STREQ(m, KD_T("-0.047 inHg in 3 h", "-0.047 inHg за 3 ч"));
+    kdAlertMovedText(m, sizeof(m), false, 3.0f, 1, "\xC2\xB0", 1800);
     CHECK_STREQ(m, KD_T("+3.0\xC2\xB0 in 30 min", "+3.0\xC2\xB0 за 30 мин"));
 }
 

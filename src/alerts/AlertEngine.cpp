@@ -167,7 +167,8 @@ bool AlertEngine::_loadRules(JsonArray arr, bool strict) {
     delete[] _rules;
     _rules     = next;
     _ruleCount = count;
-    _syncTrends();
+    _trendsMissing = !_syncTrends();
+    if (_trendsMissing) Log.println("[AlertEngine] no memory for a change condition yet");
     return true;
 }
 
@@ -272,7 +273,9 @@ AlertTrend* AlertEngine::_trendFor(const char* sensor, const char* metric) const
     return nullptr;
 }
 
-void AlertEngine::_syncTrends() {
+// False when there is no memory for one of them: evaluate() tries again with
+// the next reading.
+bool AlertEngine::_syncTrends() {
     for (AlertTrend& t : _trends) {
         bool wanted = false;
         for (int i = 0; i < _ruleCount && !wanted; i++)
@@ -286,13 +289,14 @@ void AlertEngine::_syncTrends() {
             const AlertCond& k = _rules[i].cond[c];
             if (!alertOpIsChange(k.op) || !k.sensor[0] || _trendFor(k.sensor, k.metric)) continue;
             AlertTrend* t = _trends.claim([](const AlertTrend& x) { return !x.used; });
-            if (!t) { Log.println("[AlertEngine] no memory for a change condition"); return; }
+            if (!t) return false;
             *t = AlertTrend();
             memcpy(t->sensor, k.sensor, sizeof(t->sensor));
             memcpy(t->metric, k.metric, sizeof(t->metric));
             t->used = true;
         }
     }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -325,6 +329,7 @@ void AlertEngine::evaluate(const SensorReading& r, uint32_t nowTs) {
         _pendingMqtt      = stagedMqtt;   // _dispatch stages straight into it
         _pendingMqttCount = 0;
 
+        if (_trendsMissing) _trendsMissing = !_syncTrends();
         AlertTrend* trend = _trendFor(r.sensorId, r.metric);
         if (trend && !isnan(r.value)) trend->add(r.value, nowTs);
 

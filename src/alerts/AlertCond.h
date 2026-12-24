@@ -26,7 +26,8 @@ constexpr uint32_t ALERT_MAX_WINDOW_S = (ALERT_SLOTS - 1) * ALERT_SLOT_S;
 
 /// A condition whose sensor has been quiet for this long no longer holds: an
 /// alert says what is so now. Longer than the hour a node with a low battery
-/// sleeps between readings.
+/// sleeps between readings; a sensor set to report less often than that gets
+/// two of its own intervals (AlertCond::holds).
 constexpr int32_t  ALERT_STALE_S      = 5400;
 
 enum AlertOp : uint8_t { AOP_NEVER, AOP_GT, AOP_LT, AOP_GE, AOP_LE, AOP_EQ, AOP_DROP, AOP_RISE };
@@ -52,13 +53,14 @@ struct AlertTrend {
     char     metric[16] = {};
     bool     used       = false;
     uint16_t count      = 0;            ///< readings in the slot being filled
+    uint16_t before     = 0;            ///< and in the last one that was
     uint32_t slot       = 0;            ///< its number, ts / ALERT_SLOT_S
     float    mean[ALERT_SLOTS];         ///< by slot % ALERT_SLOTS; NaN for none
 
     AlertTrend() { clear(); }
 
     void clear() {
-        slot = 0; count = 0;
+        slot = 0; count = 0; before = 0;
         for (float& m : mean) m = NAN;
     }
 
@@ -75,8 +77,9 @@ struct AlertTrend {
         if (n > slot) {
             if (n - slot >= (uint32_t)ALERT_SLOTS) clear();
             else for (uint32_t k = slot + 1; k <= n; k++) mean[k % ALERT_SLOTS] = NAN;
-            slot  = n;
-            count = 0;
+            slot   = n;
+            before = count;
+            count  = 0;
         }
         float& m = mean[slot % ALERT_SLOTS];
         if (count == 0) m = v;
@@ -86,13 +89,18 @@ struct AlertTrend {
 
     /// How far the newest slot's mean lies below the highest one within
     /// `windowS` (`drop`), or above the lowest. Never negative.
+    /// A slot counts as the newest once it has half the readings of the one
+    /// before: a single bad first reading must not stand for five minutes.
     float change(uint32_t windowS, bool drop) const {
-        const float now = mean[slot % ALERT_SLOTS];
-        if (isnan(now)) return 0.0f;
-        float best = 0.0f;
         uint32_t back = windowS / ALERT_SLOT_S;
         if (back > (uint32_t)(ALERT_SLOTS - 1)) back = ALERT_SLOTS - 1;
-        for (uint32_t k = 1; k <= back && k <= slot; k++) {
+        uint32_t at = 0;
+        if (2u * count < before)
+            for (at = 1; at < back && at < slot && isnan(mean[(slot - at) % ALERT_SLOTS]); ) at++;
+        const float now = mean[(slot - at) % ALERT_SLOTS];
+        if (isnan(now)) return 0.0f;
+        float best = 0.0f;
+        for (uint32_t k = at + 1; k <= back && k <= slot; k++) {
             const float m = mean[(slot - k) % ALERT_SLOTS];
             if (isnan(m)) continue;
             const float d = drop ? m - now : now - m;
@@ -108,6 +116,7 @@ struct AlertCond {
     AlertOp  op         = AOP_GT;
     bool     met        = false;    ///< as of the last reading
     uint16_t windowS    = 0;        ///< for a change; at most ALERT_MAX_WINDOW_S
+    uint16_t gapS       = 0;        ///< between the last two readings; 0 for unknown
     float    value      = 0.0f;
     float    last       = 0.0f;     ///< the reading, or how far it has moved
     uint32_t seenTs     = 0;        ///< when `last` was measured; 0 for never
@@ -132,6 +141,8 @@ struct AlertCond {
     /// Take one of this condition's own readings. `t` is its history, already
     /// holding this reading; nullptr when there is none.
     void feed(float v, uint32_t ts, const AlertTrend* t) {
+        const int32_t gap = seenTs ? alertSecs(ts, seenTs) : 0;
+        gapS   = (uint16_t)(gap < 0 ? 0 : gap > 0xFFFF ? 0xFFFF : gap);
         seenTs = ts;
         if (alertOpIsChange(op)) {
             last = t ? t->change(windowS, op == AOP_DROP) : 0.0f;
@@ -152,6 +163,7 @@ struct AlertCond {
     }
 
     bool holds(uint32_t now) const {
-        return met && seenTs && alertSecs(now, seenTs) <= ALERT_STALE_S;
+        const int32_t two = 2 * (int32_t)gapS;
+        return met && seenTs && alertSecs(now, seenTs) <= (two > ALERT_STALE_S ? two : ALERT_STALE_S);
     }
 };

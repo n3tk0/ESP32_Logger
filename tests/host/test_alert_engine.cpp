@@ -152,6 +152,40 @@ static void test_all_conditions_at_once() {
     CHECK(!firing(e, "in", "temperature", T0 + 61));
 }
 
+static void test_a_bad_first_reading_is_not_the_slot() {
+    AlertTrend t;
+    for (int i = 0; i < 30; i++) t.add(1010, T0 + i * 10);
+    t.add(1006, T0 + 300);                             // the glitch opens the next slot
+    CHECK(t.change(10800, true) == 0.0f);
+    for (int i = 1; i < 30; i++) {
+        t.add(1010, T0 + 300 + i * 10);
+        CHECK(t.change(10800, true) < 0.5f);           // and is averaged away in it
+    }
+    for (int i = 0; i < 30; i++) t.add(1004, T0 + 600 + i * 10);
+    CHECK(t.change(10800, true) >= 6.0f);              // a real fall still shows
+    t.add(1003, T0 + 1500);                            // one reading after a gap
+    CHECK(t.change(10800, true) >= 6.0f);              // does not lose it
+}
+
+static void test_a_slow_sensor_says_it_once() {
+    AlertEngine e; e.begin(g_fs);
+    setRules(e, "{\"id\":\"r\",\"enabled\":true,\"expr\":{\"sensor\":\"far\",\"metric\":\"humidity\",\"op\":\">\",\"value\":70},\"actions\":[\"toast\"]},"
+                "{\"id\":\"d\",\"enabled\":true,\"expr\":{\"sensor\":\"far\",\"metric\":\"humidity\",\"op\":\">\",\"value\":70,\"duration_s\":7200},\"actions\":[\"mqtt\"]}");
+    feed(e, "far", "humidity", 50, T0 - 7200);
+    int n = 0;
+    for (uint32_t s = 0; s < 6 * 7200; s += 60) {      // every two hours, others every minute
+        if (s % 7200 == 0) feed(e, "far", "humidity", 80, T0 + s);
+        feed(e, "in", "lux", 1, T0 + s);
+        n += toasts(e);
+    }
+    CHECK_EQ(n, 1);
+    JsonDocument doc;
+    e.toJson(doc);
+    CHECK_EQ(doc["history"].as<JsonArray>().size(), 2u);   // the one that has to last, too
+    feed(e, "in", "lux", 1, T0 + 5 * 7200 + 14401);        // two of its intervals: it is gone
+    CHECK(!firing(e, "far", "humidity", T0 + 5 * 7200 + 14401));
+}
+
 static void test_a_quiet_sensor_ends_the_alert() {
     AlertEngine e; e.begin(g_fs);
     setRules(e, "{\"id\":\"r\",\"enabled\":true,\"expr\":{\"sensor\":\"out\",\"metric\":\"humidity\",\"op\":\">\",\"value\":70}}");
@@ -317,6 +351,8 @@ int main() {
     RUN(test_other_rules_keep_their_state);
     RUN(test_what_cannot_be_taken_changes_nothing);
     RUN(test_all_conditions_at_once);
+    RUN(test_a_bad_first_reading_is_not_the_slot);
+    RUN(test_a_slow_sensor_says_it_once);
     RUN(test_a_quiet_sensor_ends_the_alert);
     RUN(test_stamps_a_little_out_of_order);
     RUN(test_the_storm_pair);
