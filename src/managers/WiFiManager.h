@@ -1,8 +1,21 @@
 #pragma once
 #include <Arduino.h>
+#include <atomic>
 
 bool connectToWiFi();
 void startAPMode();
+
+// Starts connecting to the configured network again, for a Collector that
+// runs as a client. Does not wait.
+void wifiReconnectConfigured();
+
+// While the AP is up only because the configured network did not answer at
+// boot: tries it again now and then, and switches to it when it does
+// (utils/WifiRetry.h). Call from loop().
+void tickWifiFallback(uint32_t nowMs);
+
+// The network page's WiFi test holds the radio (ApiHandlers.cpp).
+extern std::atomic<bool> g_wifiTestRunning;
 
 // Sets the radio's transmit power from config.network.txPower (0 = the
 // board's default, utils/WifiTxPower.h). Needs the radio on: call after

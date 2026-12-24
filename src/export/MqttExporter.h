@@ -3,6 +3,9 @@
 #include "../drivers/MQTT_Mini.h"
 #include <WiFiClient.h>
 #include <WiFiClientSecure.h>
+#include <atomic>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 
 // ============================================================================
 // MqttExporter — publishes readings to MQTT broker.
@@ -46,11 +49,23 @@ public:
     const char* getName()   const override { return "mqtt"; }
     bool        isEnabled() const override { return _enabled; }
 
-    // Publish HA MQTT discovery payloads for all known sensors.
-    // Call once after init() (or on demand via API).
-    void        publishHaDiscovery();
+    // ONE TASK OWNS THE CONNECTION: ExportTask, through send() and service().
+    // The two below only leave a request, from any task. ProcessingTask (an
+    // alert) and the web server (the discovery button) used to call into the
+    // socket themselves, with no lock, while ExportTask was writing to it,
+    // and waited out a dead broker on their own time.
+
+    // Publish the Home Assistant discovery payloads. false when the exporter
+    // or ha_discovery is off.
+    bool        requestHaDiscovery();
+    // Publish an alert as soon as ExportTask gets to it. false when it is off
+    // or the queue is full.
+    bool        queueAlert(const SensorReading& r);
+    // Does what was asked for above. ExportTask, every pass.
+    void        service(uint32_t nowMs);
 
 private:
+    bool _publishHaDiscovery();
     bool _connect();
     bool _publish(const SensorReading& r);
     bool _publishDiscoveryOne(const char* sensorId, const char* sensorName,
@@ -59,6 +74,11 @@ private:
 
     Client*      _stream = nullptr;
     MQTT_Mini    _client;
+
+    std::atomic<bool> _haPending{false};
+    QueueHandle_t     _alerts     = nullptr;   // made by the first enabled init()
+    uint32_t          _retryAtMs  = 0;         // service() after a failure
+    bool              _retryWait  = false;
 
     char     _broker[65]      = {};
     uint16_t _port            = 1883;

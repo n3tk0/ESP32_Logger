@@ -20,7 +20,7 @@
 //
 // Release helpers run from SensorManager's failure path so a plugin whose
 // init() failed AFTER claiming a resource doesn't permanently block another
-// plugin from claiming it. Same applies on reloadConfig() via _destroyAll().
+// plugin from claiming it. Same applies on _destroyAll().
 // ============================================================================
 bool _claimSerial1(ISensor* who);
 void _releaseSerial1(ISensor* who);
@@ -80,13 +80,6 @@ public:
     //   SlowSensorTask calls this with blocking=true (UART/delay sensors).
     // ------------------------------------------------------------------
     int tickFiltered(QueueHandle_t queue, uint32_t now, bool blocking);
-
-    // ------------------------------------------------------------------
-    // Reload config at runtime (web UI config save)
-    // Destroys old sensor instances, re-creates from updated JSON.
-    // ------------------------------------------------------------------
-    bool reloadConfig(fs::FS& fs,
-                      const char* cfgPath = "/platform_config.json");
 
     // Accessors
     int      count()            const { return _count; }

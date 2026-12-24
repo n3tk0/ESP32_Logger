@@ -4,8 +4,18 @@
 #include "../core/Globals.h"  // config.deviceId
 #include "../sensors/SensorManager.h"  // publishHaDiscovery()
 #include "../utils/JsonIO.h"
+#include "../core/HeapWatch.h"         // HeapActivity
+#include "../core/HeapBudget.h"        // HeavyLease
+#include "../tasks/TaskManager.h"      // g_taskHeartbeat
+#include "../pipeline/DataPipeline.h"
+#include "ExportManager.h"             // latestUnit()
+#include <WiFi.h>
+
+// Longer than the slowest usual first reading (a dust sensor's warm-up).
+static constexpr uint32_t HA_DISCOVERY_AFTER_MS = 90000;
 
 MqttExporter::~MqttExporter() {
+    if (_alerts) vQueueDelete(_alerts);
     if (_client.connected()) _client.disconnect();
     _client.clearClient();
     if (_stream) {
@@ -88,6 +98,8 @@ bool MqttExporter::init(JsonObjectConst cfg) {
         return false;
     }
 
+    if (!_alerts) _alerts = xQueueCreate(8, sizeof(SensorReading));
+
     _client.setClient(*_stream);
     _client.setServer(_broker, _port);
     _client.setKeepAlive(MQTT_KEEPALIVE_S);
@@ -139,7 +151,7 @@ bool MqttExporter::_publish(const SensorReading& r) {
 
     char payload[96];
     snprintf(payload, sizeof(payload),
-             "{\"ts\":%lu,\"value\":%.4g,\"unit\":\"%s\",\"q\":%u}",
+             "{\"ts\":%lu,\"value\":%.6g,\"unit\":\"%s\",\"q\":%u}",
              (unsigned long)r.timestamp, r.value, r.unit, (unsigned)r.quality);
 
     return _client.publish(topic, payload, _retain);
@@ -224,12 +236,49 @@ bool MqttExporter::_publishDiscoveryOne(const char* sensorId, const char* sensor
     return _client.publish(topic, payload, /*retain=*/true);
 }
 
-void MqttExporter::publishHaDiscovery() {
-    if (!_enabled || !_haDiscovery) return;
+bool MqttExporter::requestHaDiscovery() {
+    if (!_enabled || !_haDiscovery) return false;
+    _haPending.store(true);
+    return true;
+}
 
+bool MqttExporter::queueAlert(const SensorReading& r) {
+    return _enabled && _alerts && xQueueSend(_alerts, &r, 0) == pdTRUE;
+}
+
+void MqttExporter::service(uint32_t nowMs) {
+    if (!_enabled || WiFi.status() != WL_CONNECTED) return;
+    const bool alert = _alerts && uxQueueMessagesWaiting(_alerts) > 0;
+    // The units in the discovery payloads come from the readings, so the one
+    // asked for at boot waits until every sensor has had time to report.
+    const bool ha = _haPending.load() && nowMs > HA_DISCOVERY_AFTER_MS;
+    if (!alert && !ha) return;
+    // A broker that is down costs a connect timeout: once in 30 s is enough.
+    if (_retryWait && (int32_t)(nowMs - _retryAtMs) < 0) return;
+    _retryWait = false;
+
+    HeapActivity ha_(alert ? HA_ALERT : HA_EXPORT, "mqtt");
+    HeavyLease lease;    // no web reply alongside a TLS session (HeapBudget.h)
+    bool ok = true;
+    SensorReading r;
+    while (ok && _alerts && xQueuePeek(_alerts, &r, 0) == pdTRUE) {
+        ok = send(&r, 1);
+        if (ok) xQueueReceive(_alerts, &r, 0);   // stays queued until it went out
+    }
+    if (ok && ha) {
+        ok = _publishHaDiscovery();
+        if (ok) _haPending.store(false);
+    }
+    if (!ok) {
+        _retryWait = true;
+        _retryAtMs = millis() + 30000;
+    }
+}
+
+bool MqttExporter::_publishHaDiscovery() {
     if (!_connect()) {
         Log.println("[MQTT] HA discovery: not connected");
-        return;
+        return false;
     }
     Log.println("[MQTT] Publishing HA discovery payloads…");
     int n = sensorManager.count();
@@ -241,12 +290,18 @@ void MqttExporter::publishHaDiscovery() {
         int mCount = s->getMetrics(mNames, SensorManager::MAX_METRIC_NAMES);
         for (int m = 0; m < mCount; m++) {
             const char* dc = _haDeviceClass(mNames[m]);
-            if (_publishDiscoveryOne(s->getId(), s->getName(), mNames[m], "", dc)) {
+            char unit[sizeof(SensorReading::unit)] = "";
+            exportManager.latestUnit(s->getId(), mNames[m], unit, sizeof(unit));
+            if (_publishDiscoveryOne(s->getId(), s->getName(), mNames[m], unit, dc)) {
                 published++;
             }
+            // Dozens of topics with a pause after each: the software watchdog
+            // must not take that for a stuck task.
+            g_taskHeartbeat[TASK_IDX_EXPORT] = millis();
             _client.loop();
             delay(20);  // give broker time to process
         }
     }
     Log.printf("[MQTT] HA discovery: %d topics published\n", published);
+    return _client.connected();
 }

@@ -4,6 +4,9 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 
+// After an attempt that did not get through.
+static constexpr uint32_t WEBHOOK_RETRY_MS = 60000;
+
 bool WebhookExporter::init(JsonObjectConst cfg) {
     _enabled    = cfg["enabled"]     | false;
     if (!_enabled) return true;
@@ -22,6 +25,7 @@ bool WebhookExporter::init(JsonObjectConst cfg) {
         const char* cond = r["condition"] | "above";
         rule.above       = (strcmp(cond, "above") == 0);
         rule.lastFiredMs = 0;
+        rule.waitMs      = 0;
         if (rule.sensorId[0] && rule.metric[0]) _ruleCount++;
     }
 
@@ -48,7 +52,7 @@ bool WebhookExporter::_fireRule(const Rule& rule, float value, uint32_t ts) {
     snprintf(body, sizeof(body),
              "{\"event\":\"threshold_breach\","
              "\"sensor_id\":\"%s\",\"metric\":\"%s\","
-             "\"value\":%.4g,\"threshold\":%.4g,"
+             "\"value\":%.6g,\"threshold\":%.6g,"
              "\"condition\":\"%s\",\"ts\":%lu}",
              rule.sensorId, rule.metric,
              value, rule.threshold,
@@ -69,8 +73,6 @@ bool WebhookExporter::_fireRule(const Rule& rule, float value, uint32_t ts) {
 
 bool WebhookExporter::send(const SensorReading* readings, size_t count) {
     if (!_enabled || _ruleCount == 0 || count == 0) return true;
-    uint32_t now = millis();
-
     for (size_t i = 0; i < count; i++) {
         const SensorReading& rd = readings[i];
         for (int j = 0; j < _ruleCount; j++) {
@@ -83,11 +85,16 @@ bool WebhookExporter::send(const SensorReading* readings, size_t count) {
             if (!breach) continue;
 
             // Respect cooldown
-            if (rule.lastFiredMs != 0 && (now - rule.lastFiredMs) < _cooldownMs) continue;
+            if (rule.lastFiredMs != 0 && (millis() - rule.lastFiredMs) < rule.waitMs) continue;
 
-            if (_fireRule(rule, rd.value, rd.timestamp)) {
-                rule.lastFiredMs = now;
-            }
+            // The cooldown runs from the attempt, not from a success: with
+            // the server down, every reading over the threshold used to block
+            // here for a full timeout, and the other exporters with it. A
+            // failed one is tried again after a minute at most.
+            const bool fired = _fireRule(rule, rd.value, rd.timestamp);
+            rule.lastFiredMs = millis();
+            if (!rule.lastFiredMs) rule.lastFiredMs = 1;
+            rule.waitMs = fired || _cooldownMs < WEBHOOK_RETRY_MS ? _cooldownMs : WEBHOOK_RETRY_MS;
         }
     }
     return true;  // webhook failures don't block other exporters

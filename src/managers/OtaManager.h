@@ -14,6 +14,9 @@
 //         OTA_CONFIRM_TIMEOUT_MS without panic/WDT, the firmware is confirmed.
 //      b. If the device crashes before confirmation, the bootloader
 //         automatically rolls back to the previous partition on next boot.
+//      c. An orderly stop before then (a deep sleep, a restart from the web
+//         page) confirms it too: see confirmHealthyStop(). A power cut within
+//         the window does not, and the previous firmware comes back.
 //   3. Manual rollback via /api/ota/rollback reverts to the previous partition.
 //
 // ============================================================================
@@ -34,6 +37,13 @@ namespace OtaManager {
     // via the /api/ota/confirm endpoint.
     bool confirm();
 
+    // Confirms a pending image before an orderly stop: "sleep" or "restart".
+    // The bootloader gives an unconfirmed image exactly one boot, whatever
+    // ended it. Not for a restart by the software watchdog. With manual
+    // confirmation required only a sleep confirms: a device that sleeps has
+    // no page to confirm it on, and would lose every update at its first wake.
+    void confirmHealthyStop(const char* what);
+
     // Milliseconds remaining until the watchdog auto-confirms.  Returns 0
     // when not pending or already confirmed; lets the UI surface a
     // countdown after a fresh OTA install.
@@ -52,8 +62,8 @@ namespace OtaManager {
     // Returns the label of the partition that would be rolled back to, or "" if N/A.
     const char* previousPartitionLabel();
 
-    // True if the bootloader supports automatic rollback-on-crash.
-    // False when using Arduino IDE's default pre-built bootloader.
+    // True once an image was seen pending verification on this boot, which
+    // only a bootloader with rollback support produces.
     // Manual rollback via rollback() still works regardless.
     bool isRollbackCapable();
 

@@ -26,7 +26,7 @@ static const size_t BYTES_PER_READING = 160;
 // The exact format string used by HttpExporter::send() for one reading.
 #define READING_FMT \
     "{\"ts\":%lu,\"id\":\"%s\",\"sensor\":\"%s\"," \
-    "\"metric\":\"%s\",\"value\":%.4g,\"unit\":\"%s\",\"q\":%u}"
+    "\"metric\":\"%s\",\"value\":%.6g,\"unit\":\"%s\",\"q\":%u}"
 
 // Build a reading whose char fields are packed to their maximum length and
 // whose numeric fields render as wide as plausible, to probe the worst case.
@@ -37,7 +37,7 @@ static SensorReading maxReading() {
     memset(r.sensorType, 'Y', sizeof(r.sensorType) - 1);
     memset(r.metric,     'Z', sizeof(r.metric)     - 1);
     memset(r.unit,       'U', sizeof(r.unit)       - 1);
-    r.value   = -1234567.0f;                    // wide-ish %.4g rendering
+    r.value   = -1234567.0f;                    // wide-ish %.6g rendering
     r.quality = (SensorQuality)255;             // widest %u for a uint8
     return r;
 }

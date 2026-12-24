@@ -324,7 +324,7 @@ the key does not show on the run page.
 
 That artifact is the **application image only**, which is what OTA takes. A
 first flash still needs a cable, and a build that changes `www/` still needs
-`tools/upload_www.py`.
+`python3 tools/upload_www.py <device ip>`.
 
 **3. Upload firmware and LittleFS image**
 

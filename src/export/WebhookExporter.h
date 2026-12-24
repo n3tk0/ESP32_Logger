@@ -42,7 +42,8 @@ private:
         char     metric[33];
         float    threshold;
         bool     above;         // true = "above", false = "below"
-        uint32_t lastFiredMs;   // millis() of last trigger (for cooldown)
+        uint32_t lastFiredMs;   // millis() of the last attempt, 0 = none
+        uint32_t waitMs;        // from it to the next one
     };
 
     bool _fireRule(const Rule& rule, float value, uint32_t ts);

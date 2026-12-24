@@ -1,4 +1,5 @@
 #include "ForecastModule.h"
+#include "ForecastRetry.h"
 #include "../utils/JsonCopy.h"   // jsonCopy
 #include "../core/LogRing.h"   // Log: Serial + the RTC log ring (/api/log)
 #include "ModuleSchemas.h"      // this module's form, gzipped
@@ -321,7 +322,8 @@ void ForecastModule::tick(uint32_t nowMs) {
         !_refreshRequested) return;
 
     // Unsigned subtraction handles the millis() wrap.
-    if (_lastAttempt != 0 && (nowMs - _lastAttempt) < _intervalMs &&
+    const uint32_t waitMs = forecastWaitMs(_intervalMs, _failures);
+    if (_lastAttempt != 0 && (nowMs - _lastAttempt) < waitMs &&
         !_refreshRequested) return;
     _lastAttempt = nowMs ? nowMs : 1;
     _fetching = true;
@@ -377,7 +379,8 @@ static String httpGet(const char* url) {
     WiFiClient plain;
     std::unique_ptr<WiFiClientSecure> secure;
     if (tls) {
-        secure.reset(new WiFiClientSecure);
+        secure.reset(new (std::nothrow) WiFiClientSecure);
+        if (!secure) return String();
         // No CA bundle shipped yet (R15) — same posture as HttpExporter.
         secure->setInsecure();
     }

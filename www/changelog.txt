@@ -1,4 +1,12 @@
 ## v5.0.1 - Release housekeeping
+- [Fixed] After a power cut the Collector no longer stays on its own access point when the router starts slower: it tries the configured network again every 3 minutes while nobody is connected to the access point.
+- [Fixed] A firmware update that crashes in its first 90 seconds now really goes back to the previous version. A power cut in those 90 seconds does the same, so leave the device powered after an update.
+- [Fixed] Safe mode now starts after three crashes in a row (the counter was lost on every reset) and ends by itself after 30 minutes when nobody is connected.
+- [Fixed] Saving sensors or exports replaces the configuration only after the whole new one has arrived and is valid, and an error is shown when it could not be saved.
+- [Fixed] The WiFi test on the Network page returns to the configured network afterwards.
+- [Fixed] Data log: the daily file now starts at midnight even when rows were waiting to be written, and finished logs in the internal storage are removed, oldest first, when it is nearly full (never on an SD card).
+- [Added] Every start is noted in error_log.txt, and the log lines before a crash are kept in crash_log.txt.
+- [Changed] A failed forecast or webhook is repeated after a minute or two instead of the full interval, and a request the server refuses for good is not repeated.
 - [Changed] Firmware version raised to 5.0.1; the version shown in the web UI, /api/status, /api/diag and the OTA page now reads v5.0.1.
 - [Changed] Sidebar: the "Online" chip now shows used / total RAM (heap), like the storage chip. The connection state tints the whole stats group (red, with "Offline", while the device cannot be reached), and each chip has its own pale level colour: Wi-Fi by signal strength, CPU green at 80 MHz and blue at 160 MHz, storage and RAM green, amber from 70 % used and red from 85 %. With the sidebar collapsed the four coloured icons stay visible and their tooltips give the values; the chips refresh from /api/status once a minute.
 - [Changed] Kindle week strip with the forecast: shows the next seven days starting tomorrow instead of today (today is already in the headline), with the weekend shaded darker as in the calendar; Open-Meteo is now asked for nine days so all seven cells fill.

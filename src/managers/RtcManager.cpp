@@ -9,6 +9,7 @@
 #include <esp_sleep.h>
 #include <driver/gpio.h>
 #include <time.h>
+#include <sys/time.h>
 #include <new>
 
 void initRtc() {
@@ -73,14 +74,20 @@ void initRtc() {
     if (!Rtc->GetIsRunning())       Rtc->SetIsRunning(true);
 
     RtcDateTime test = Rtc->GetDateTime();
-    bool timeOk = (test.Year() >= 2020 && test.Year() <= 2100 &&
+    // From 2025, not 2020: firmware before this set a chip without a time to
+    // 2024-01-01 and then took that for the real one, so nothing asked NTP.
+    constexpr uint16_t RTC_MIN_YEAR = 2025;
+    bool timeOk = (test.Year() >= RTC_MIN_YEAR && test.Year() <= 2100 &&
                    test.Month() >= 1   && test.Month() <= 12  &&
                    test.Day()   >= 1   && test.Day()   <= 31);
 
     if (!timeOk) {
         DBGLN("RTC: Time invalid, setting baseline 2024-01-01...");
         RtcDateTime compiled = RtcDateTime(2024, 1, 1, 0, 0, 0);
-        for (int i = 0; i < 3 && !timeOk; i++) {
+        // Only so that the chip runs and the bus is seen to work. It is not
+        // the time: rtcValid stays false until NTP or the web page sets it.
+        bool written = false;
+        for (int i = 0; i < 3 && !written; i++) {
             Rtc->SetIsWriteProtected(false);
             delay(10);
             Rtc->SetIsRunning(true);
@@ -88,7 +95,7 @@ void initRtc() {
             Rtc->SetDateTime(compiled);
             delay(100);
             RtcDateTime v = Rtc->GetDateTime();
-            timeOk = (v.Year() >= 2020 && v.Month() >= 1);
+            written = (v.Year() >= 2020 && v.Year() <= 2100 && v.Month() >= 1);
         }
     }
 
@@ -98,8 +105,16 @@ void initRtc() {
         DBGF("RTC: %04d-%02d-%02d %02d:%02d:%02d\n",
              now.Year(), now.Month(), now.Day(),
              now.Hour(), now.Minute(), now.Second());
+        // The system clock from the chip (both are UTC), when a power-on left
+        // it unset. Everything judges a reading's age by the system clock, so
+        // without a network the readings carried the chip's time while the
+        // clock they were compared with was in 1970.
+        if (time(nullptr) < 1600000000 && now.IsValid()) {
+            struct timeval tv = { (time_t)now.Unix32Time(), 0 };
+            settimeofday(&tv, nullptr);
+        }
     } else {
-        DBGLN("RTC: Could not set time. Use web UI.");
+        DBGLN("RTC: no valid time. NTP or the web page sets it.");
     }
 
     // R22 / AUDIT 8.5: re-enable write protection after init. Without this,

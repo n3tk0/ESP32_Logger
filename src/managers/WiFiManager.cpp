@@ -6,10 +6,13 @@
 #include "../pipeline/DataPipeline.h"   // rtcMutex
 #include "../utils/MutexGuard.h"
 #include "../utils/WifiTxPower.h"
+#include "../utils/WifiRetry.h"
+#include "../core/EventLog.h"         // eventLogPrintf
 #include "../core/BoardProfiles.h"   // g_boardProfile ids
 #include <WiFi.h>
 #include <DNSServer.h>            // Captive portal — Pass 5 5.5 phase 2
 #include <time.h>
+#include <esp_sntp.h>
 
 // Captive-portal DNS responder.  Bound to UDP/53 with a wildcard "*" rule
 // that resolves every query to the soft-AP IP, so a phone's captive-portal
@@ -77,15 +80,11 @@ uint8_t applyWifiTxPower() {
     return q;
 }
 
-bool connectToWiFi() {
-    if (config.network.wifiMode != WIFIMODE_CLIENT ||
-        strlen(config.network.clientSSID) == 0) {
-        return false;
-    }
+std::atomic<bool> g_wifiTestRunning{false};
 
-    DBGF("WiFi: Connecting to %s...\n", config.network.clientSSID);
-    WiFi.mode(WIFI_STA);
-
+// Starts connecting to the configured network in whatever mode the radio is
+// in. Does not wait.
+static void beginConfiguredWifi() {
     if (config.network.useStaticIP) {
         IPAddress ip(config.network.staticIP[0], config.network.staticIP[1],
                      config.network.staticIP[2], config.network.staticIP[3]);
@@ -101,6 +100,19 @@ bool connectToWiFi() {
     WiFi.begin(config.network.clientSSID, config.network.clientPassword);
     // Right after begin(), before the burst of connecting: see WifiTxPower.h.
     applyWifiTxPower();
+}
+
+static bool haveConfiguredWifi() {
+    return config.network.wifiMode == WIFIMODE_CLIENT &&
+           config.network.clientSSID[0] != '\0';
+}
+
+bool connectToWiFi() {
+    if (!haveConfiguredWifi()) return false;
+
+    DBGF("WiFi: Connecting to %s...\n", config.network.clientSSID);
+    WiFi.mode(WIFI_STA);
+    beginConfiguredWifi();
 
     unsigned long start = millis();
     unsigned long lastDot = 0;
@@ -168,6 +180,49 @@ void startAPMode() {
     }
 }
 
+void wifiReconnectConfigured() {
+    if (!wifiConnectedAsClient || !haveConfiguredWifi()) return;
+    beginConfiguredWifi();
+}
+
+// The AP was started only because the configured network did not answer at
+// boot. See WifiRetry.h for when it is tried again.
+void tickWifiFallback(uint32_t nowMs) {
+    static WifiRetry s_retry;
+    if (!wifiFallbackToAP || !haveConfiguredWifi()) return;
+    switch (s_retry.step(nowMs, WiFi.softAPgetStationNum(),
+                         WiFi.status() == WL_CONNECTED, g_wifiTestRunning.load())) {
+        case WifiRetry::NONE:
+            break;
+        case WifiRetry::TRY:
+            Log.printf("WiFi: trying %s again\n", config.network.clientSSID);
+            WiFi.mode(WIFI_AP_STA);
+            beginConfiguredWifi();
+            break;
+        case WifiRetry::GIVE_UP:
+            Log.println("WiFi: still not reachable, staying on the access point");
+            WiFi.disconnect(false, false);
+            WiFi.mode(WIFI_AP);
+            break;
+        case WifiRetry::SWITCH: {
+            if (s_dnsRunning) {
+                s_dnsServer.stop();
+                s_dnsRunning = false;
+            }
+            WiFi.mode(WIFI_STA);   // keeps the station link, ends the AP
+            strlcpy(connectedSSID, config.network.clientSSID, sizeof(connectedSSID));
+            wifiConnectedAsClient = true;
+            wifiFallbackToAP      = false;
+            g_pendingNtpSync      = 1;
+            Log.printf("WiFi connected: %s, access point off\n",
+                       WiFi.localIP().toString().c_str());
+            eventLogPrintf("boot#%u  wifi back after %lus on the access point",
+                           (unsigned)bootCount, (unsigned long)(nowMs / 1000UL));
+            break;
+        }
+    }
+}
+
 void tickCaptivePortalDNS() {
     if (s_dnsRunning) s_dnsServer.processNextRequest();
 }
@@ -191,18 +246,22 @@ bool syncTimeFromNTP() {
     // under the C library's default (US) dates.
     char tz[48];
     currentPosixTz(tz, sizeof(tz));
+    // Wait for the server's answer, not for a plausible clock: with a clock
+    // already set (every sync but the first) that was true at once, and
+    // "Sync time" reported success with the internet down.
+    sntp_set_sync_status(SNTP_SYNC_STATUS_RESET);
     configTzTime(tz, ntp);
 
-    time_t now = 0;
-    struct tm ti = {0};
-    int retry = 0;
-    while (ti.tm_year < (2020 - 1900) && retry < 20) {
+    bool answered = false;
+    for (int retry = 0; retry < 20 && !answered; retry++) {
         delay(500);
-        time(&now);
-        gmtime_r(&now, &ti);
-        retry++;
+        // Reading COMPLETED also resets it, so it is read once per turn.
+        answered = sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED;
     }
-    if (ti.tm_year < (2020 - 1900)) { DBGLN("NTP: Failed"); return false; }
+    const time_t now = time(nullptr);
+    struct tm ti = {0};
+    gmtime_r(&now, &ti);
+    if (!answered || ti.tm_year < (2020 - 1900)) { DBGLN("NTP: Failed"); return false; }
 
     if (Rtc) {
         // One writer on the three-wire bus at a time: the pipeline tasks read

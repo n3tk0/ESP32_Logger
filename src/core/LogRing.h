@@ -74,6 +74,10 @@ extern LogPrint Log;
 /// boot's tail aside, or clears the ring after a power-on.
 void logRingBegin();
 
+/// The previous boot's tail (what logRingBegin() set aside): its length, and
+/// where it is. 0 after a power-on.
+size_t logRingPrevTail(const char** out);
+
 /// From the panic handler only (PanicCapture.cpp): appends without locking.
 void logRingPanicPut(const char* p, size_t n);
 
