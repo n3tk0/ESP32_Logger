@@ -394,13 +394,25 @@ too early cannot save the built-in ones over them.
 **An alert that is firing is on the page too**, wherever the reading it is about
 is. Its place turns white on black and its caption says the rule's limit
 (`PM2.5 > 25`); the headline and the value beside it, which have no caption, say
-it in the group's heading. When it is what the chart draws, a black plate stands
-by the chart's heading and a dashed rule crosses the plot at the limit, if that is
-on the scale. Snoozed and switched-off rules say nothing, nor does a rule whose
+it in the group's heading. A rule about a change says the change and its window
+(`hPa -3.6/3h`). When it is what the chart draws, a black plate stands by the
+chart's heading and a dashed rule crosses the plot at the limit, if that is on the
+scale; a change has no such line. A rule with several conditions marks the place
+of each reading it watches. Snoozed and switched-off rules say nothing, nor does a rule whose
 sensor has gone quiet (`AlertEngine::firingRule()`, `kdAlertFor()`). There is
 nothing to set: the rules are the ones on the Alerts page. The panel learns of an
 alert with its next data fetch (`DATA_EVERY`, 5 min) and then redraws the whole
 page once (`ALERTS`).
+
+**A rule with the Kindle action puts its name across the top** for as long as it
+is firing: white on black in place of the outdoor heading, where the panel says
+that the collector does not answer, with what its first condition measured at the
+right when there is room (`ALERT_MSG`, `ALERT_SUB`, `banner()`). With several
+rules it is the two newest names and how many more there are. An outage takes the
+strip's place, and the battery badge, which stands on the same line, waits. The
+browser page writes the same words on the heading's own line. A change of the
+names redraws the page as above; the number follows the readings
+(`AlertEngine::showing()`, `kdBanner()`).
 
 **An empty place is skipped and the ones after it close up.** That is the BMP280
 case and the reason any of this exists: no humidity reading, no humidity in the

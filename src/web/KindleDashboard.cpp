@@ -627,18 +627,58 @@ static constexpr int KD_CHART_FINE_HOURS = 2;
 // drawn to a scale of its own, with its values down the right (`own`).
 static_assert(KCHART_PLACES == KZ_COUNT, "KindleConfig::chartA/B count the places");
 
-/// The alert firing on one reading: "> 25" into `out`, in the unit the page
-/// prints the metric in, and the limit as it is measured. Untouched for none.
+/// The alert firing on one reading: "> 25" or "-3.6/3h" into `out`, in the
+/// unit the page prints the metric in, and the limit as it is measured — not
+/// for a change, which has no level on a scale. Untouched for none.
 /// A plain humidity is drawn as the corrected one, so a rule on either is its.
 static void kdAlertFor(const char* id, const char* metric, uint32_t now, uint8_t pressUnit,
                        char* out, size_t n, float* limit = nullptr) {
-    char  op[4];
-    float v;
-    if (!alertEngine.firingRule(id, metric, now, op, v) &&
+    AlertCond c;
+    if (!alertEngine.firingRule(id, metric, now, c) &&
         !(strcmp(metric, "humidity") == 0 &&
-          alertEngine.firingRule(id, "humidity_amb", now, op, v))) return;
-    if (limit) *limit = v;
-    kdAlertText(out, n, op, strcmp(metric, "pressure") == 0 ? kdPressureValue(v, pressUnit) : v);
+          alertEngine.firingRule(id, "humidity_amb", now, c))) return;
+    const float v = strcmp(metric, "pressure") == 0 ? kdPressureValue(c.value, pressUnit) : c.value;
+    if (alertOpIsChange(c.op)) {
+        kdAlertChangeText(out, n, c.op == AOP_DROP, v, c.windowS);
+        return;
+    }
+    if (limit) *limit = c.value;
+    kdAlertText(out, n, ALERT_OP_NAMES[c.op], v);
+}
+
+/// The strip across the top of the page while a rule with the Kindle action
+/// is firing: its name, and what its first condition measured. With several,
+/// the two newest names and how many more there are.
+struct KdBanner {
+    char text[112];     ///< "" for none
+    char sub[40];       ///< "-4.2 hPa in 3 h", "IAQ 168"; "" with several
+};
+
+static void kdBanner(KdBanner& b, const KindleConfig& skin, uint32_t now) {
+    b.text[0] = b.sub[0] = '\0';
+    AlertShown a[2];
+    const int n = alertEngine.showing(now, a, 2);
+    if (n == 0) return;
+    if (n > 1) {
+        const int at = snprintf(b.text, sizeof(b.text), "%s \xC2\xB7 %s", a[0].name, a[1].name);
+        if (n > 2 && at > 0 && (size_t)at < sizeof(b.text)) snprintf(b.text + at, sizeof(b.text) - at, " +%d", n - 2);
+        return;
+    }
+    strlcpy(b.text, a[0].name, sizeof(b.text));
+    const AlertCond&     c  = a[0].cond;
+    const KdMetricStyle* st = kdMetricStyle(c.metric);
+    const bool  press = strcmp(c.metric, "pressure") == 0;
+    const float v     = press ? kdPressureValue(c.last, skin.pressureUnit) : c.last;
+    const char* unit  = press ? kdPressureUnitLabel(skin.pressureUnit) : st && st->unit ? st->unit : "";
+    if (alertOpIsChange(c.op)) {
+        // A storm is a tenth of an inch of mercury: that unit needs three.
+        kdAlertMovedText(b.sub, sizeof(b.sub), c.op == AOP_DROP, v,
+                         press ? kdPressureDecimals(skin.pressureUnit) + 1 : 1, unit, c.windowS);
+        return;
+    }
+    snprintf(b.sub, sizeof(b.sub), "%s %.*f%s%s", st ? st->label() : c.metric,
+             press ? kdPressureDecimals(skin.pressureUnit) : st ? st->decimals : 1, (double)v,
+             unit[0] == '\0' || unit[0] == '%' || strncmp(unit, "\xC2\xB0", 2) == 0 ? "" : " ", unit);
 }
 
 struct KdChartPick {
@@ -1787,6 +1827,7 @@ struct KdRender {
     /// The wall page's outdoor line behind the headline: the chart's switch,
     /// on a page that has no chart (kdWallSkin()).
     bool       heroLine = false;
+    KdBanner   ban;                 ///< the firing alerts' strip — kdBanner()
 };
 
 /// THE UNIT ON THE CAPTION'S LINE on the wall page's grid, "НАЛЯГ / hPa", so
@@ -1877,6 +1918,7 @@ static void kdWallFcFit(KdFlow& f) {
 static void kdRenderBegin(KdRender& r, const KindleConfig& skin, uint32_t now,
                           bool standalone, bool html, bool land, bool inCol = true,
                           bool wall = false) {
+    kdBanner(r.ban, skin, now);
     kdResolveZones(skin, r.res, now);
     kdSubLine(r.sub, sizeof(r.sub), skin, r.res[KZ_HERO], now);
     // Before the layout, which then sizes the grid by its figures alone.
@@ -2192,6 +2234,18 @@ static int appendGridRow(String& p, const KdRender& rd, const uint8_t* used, int
 /// The whole top of the page: the outdoor headline and grid on the left, the
 /// clock and the indoor row on the right.
 /// The outdoor group: its heading, the headline, the line under it, the grid.
+/// The outdoor heading, or the firing alerts' strip in its place.
+static void appendOutHead(String& p, const KdRender& rd) {
+    if (rd.ban.text[0]) {
+        appendEscaped(p, rd.ban.text);
+        if (rd.ban.sub[0]) { p += F(" &middot; "); appendEscaped(p, rd.ban.sub); }
+        return;
+    }
+    char head[72];
+    kdGroupOutText(head, sizeof(head), rd.res);
+    appendEscaped(p, head);
+}
+
 static void appendOutdoor(String& p, const KindleConfig& skin, const KdRender& rd,
                           const bool visible[KZ_COUNT]) {
     const KdResolved* res = rd.res;
@@ -2201,10 +2255,8 @@ static void appendOutdoor(String& p, const KindleConfig& skin, const KdRender& r
     // ── The outdoor headline ────────────────────────────────────────────────
     const bool inv = kdPlated(res, KZ_HERO);
     if (inv) p += F("<div class=\"inv\">");
-    p += F("<div class=\"lab\">");
-    char head[72];
-    kdGroupOutText(head, sizeof(head), res);
-    appendEscaped(p, head);
+    p += rd.ban.text[0] ? F("<div class=\"lab ban\">") : F("<div class=\"lab\">");
+    appendOutHead(p, rd);
     // The battery badge warns about the node feeding this page, so it belongs
     // on this heading — where it has always been.
     if ((skin.showFlags & KSHOW_BATTERY) && batteryWarningActive())
@@ -2892,7 +2944,12 @@ static void handleKindleData(AsyncWebServerRequest* req) {
         kdChartAlertText(t, sizeof(t), pick);
         kdShellVar(s, "CH_ALERT", t);
         kdShellUint(s, "CH_ALERTW", kdAdvanceMille(t));
+        // The strip's words; its number is left out of ALERTS, or the whole
+        // page would be drawn again each time it moves.
+        kdShellVar(s, "ALERT_MSG", rd.ban.text);
+        kdShellVar(s, "ALERT_SUB", rd.ban.sub);
         String all(t);
+        all += rd.ban.text;
         for (int i = 0; i < KZ_COUNT; i++)
             if (rd.res[i].alert[0]) { all += ' '; all += kdZoneKey(i); all += rd.res[i].alert; }
         kdShellVar(s, "ALERTS", all.c_str());
@@ -3257,12 +3314,8 @@ static void appendWallBody(String& p, const KindleConfig& skin, uint32_t now,
         kdWallPlate(p, f.colLX - 6, f.groupY - 6, f.headW + 12, f.headRuleY - 4 - (f.groupY - 6));
     // The outdoor line behind the figures, on the plate.
     if (rd.heroLine) appendHeroLine(p, f, hInv);
-    kdWallAt(p, "lab", f.colLX, f.groupY, f.headW);
-    {
-        char head[72];
-        kdGroupOutText(head, sizeof(head), res);
-        appendEscaped(p, head);
-    }
+    kdWallAt(p, rd.ban.text[0] ? "lab ban" : "lab", f.colLX, f.groupY, f.headW);
+    appendOutHead(p, rd);
     if ((skin.showFlags & KSHOW_BATTERY) && batteryWarningActive())
         appendBatteryBadge(p);
     p += F("</div>");
@@ -3750,6 +3803,10 @@ static void handleKindle(AsyncWebServerRequest* req) {
     KD_S("px;padding-bottom:")                KD_N(5)
     KD_S("px}")
 
+    // The firing alerts' strip, where the outdoor heading is.
+    KD_S(".lab.ban,.wl .lab.ban{background:#000;color:#fff;font-weight:700;"
+         "text-transform:none;letter-spacing:0;text-indent:") KD_N(6)
+    KD_S("px}")
     // The alert on what the chart draws, at the right of its heading.
     KD_S(".al{float:right;background:#000;color:#fff;font-weight:700;letter-spacing:0;padding:0 ") KD_N(8)
     KD_S("px}.alr{stroke:#000;stroke-width:") KD_N(2)

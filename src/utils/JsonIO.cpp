@@ -115,7 +115,11 @@ size_t jsonToBuf(JsonVariantConst v, char* buf, size_t cap) {
 bool jsonToFileAtomic(fs::FS& fs, const char* path, JsonVariantConst v,
                       SemaphoreHandle_t mx) {
     return atomicWrite(fs, path,
-                       [v](File& f) { return serializeJson(v, static_cast<Print&>(f)) > 0; },
+                       [v](File& f) {
+                           // A full disk cuts the file short without an error.
+                           const size_t got = serializeJson(v, static_cast<Print&>(f));
+                           return got > 0 && got == measureJson(v);
+                       },
                        mx);
 }
 

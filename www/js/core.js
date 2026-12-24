@@ -410,12 +410,36 @@ function registerHandlers(obj) {
   for (var k in obj) if (typeof obj[k] === "function") Handlers[k] = obj[k];
 }
 
+// Where the mouse went down and up last. Marking text in a field and letting go
+// outside it makes the browser send a click to whatever holds both ends: the
+// backdrop, or a row that opens and closes.
+var _press = { down: null, up: null, moved: false };
+document.addEventListener("mousedown", function (ev) {
+  _press = { down: ev.target, up: null, moved: false, x: ev.clientX, y: ev.clientY };
+}, true);
+document.addEventListener("mouseup", function (ev) {
+  _press.up = ev.target;
+  _press.moved = Math.abs(ev.clientX - _press.x) + Math.abs(ev.clientY - _press.y) > 4;
+}, true);
+
+// Whether a click was on the backdrop `el` itself, pressed and let go there.
+// ev.detail is 0 for a click that no mouse made.
+function clickedBackdrop(ev, el) {
+  return ev.target === el && (!ev.detail || (_press.down === el && _press.up === el));
+}
+
+// Whether a click only ended a drag that marked text.
+function _clickEndsMarking(ev) {
+  return ev.detail > 0 && _press.moved && String(window.getSelection() || "") !== "";
+}
+
 function _dispatchEvent(eventName) {
   return function (ev) {
     // closest() stops at the NEAREST ancestor — outer ancestors with the same
     // data-* attribute are intentionally shadowed (single-fire bubble policy).
     var t = ev.target.closest("[data-" + eventName + "]");
     if (!t) return;
+    if (eventName === "click" && !/^(BUTTON|A)$/.test(t.tagName) && _clickEndsMarking(ev)) return;
     var name = t.getAttribute("data-" + eventName);
     var fn = Handlers[name];
     if (typeof fn !== "function") {
@@ -521,7 +545,7 @@ function hidePopup(id) {
 // hides the overlay; if data-backdrop-fn is set, that window-level function is
 // called instead (e.g. sapClose, sepClose which reset state as well as hide).
 function backdropClose(ev) {
-  if (ev.target !== this) return;
+  if (!clickedBackdrop(ev, this)) return;
   var fn = this.getAttribute("data-backdrop-fn");
   if (fn && typeof Handlers[fn] === "function") Handlers[fn]();
   else this.style.display = "none";
@@ -2149,7 +2173,7 @@ registerHandlers({
         '<div class="kb-help-hint">' + esc(tt("chrome.kbHint")) + '</div>' +
       '</div>';
     sheet.addEventListener("click", function (ev) {
-      if (ev.target === sheet) closeHelp();
+      if (clickedBackdrop(ev, sheet)) closeHelp();
     });
     document.body.appendChild(sheet);
   }

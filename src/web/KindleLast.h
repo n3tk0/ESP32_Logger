@@ -77,6 +77,23 @@ inline void kdAlertText(char* out, size_t n, const char* op, float limit) {
     snprintf(out, n, (v >= 1000.0 || v <= -1000.0) ? "%c %.0f" : "%c %.4g", *op, v);
 }
 
+/// The same for a rule on a change: "-3.6/3h", so much down within so long.
+inline void kdAlertChangeText(char* out, size_t n, bool drop, float by, uint32_t windowS) {
+    const unsigned mins = windowS / 60;
+    if (mins % 60) snprintf(out, n, "%c%.3g/%u%s", drop ? '-' : '+', (double)by, mins, KD_T("m", "м"));
+    else           snprintf(out, n, "%c%.3g/%u%s", drop ? '-' : '+', (double)by, mins / 60, KD_T("h", "ч"));
+}
+
+/// And how far it has moved, for the strip across the top: "-4.2 hPa in 3 h".
+inline void kdAlertMovedText(char* out, size_t n, bool drop, float by, int decimals,
+                             const char* unit, uint32_t windowS) {
+    const unsigned mins = windowS / 60;
+    const bool part = mins % 60 != 0;
+    snprintf(out, n, "%c%.*f%s%s %s %u %s", drop ? '-' : '+', decimals, (double)by,
+             strncmp(unit, "\xC2\xB0", 2) == 0 || !unit[0] ? "" : " ", unit, KD_T("in", "за"),
+             part ? mins : mins / 60, part ? KD_T("min", "мин") : KD_T("h", "ч"));
+}
+
 // ---------------------------------------------------------------------------
 // The copies
 // ---------------------------------------------------------------------------

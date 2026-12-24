@@ -2056,7 +2056,7 @@ static void handleApiBackup(AsyncWebServerRequest* req) {
 // ---------------------------------------------------------------------------
 static void handleApiAlertsGet(AsyncWebServerRequest* req) {
     JsonDocument doc;
-    alertEngine.toJson(doc);
+    alertEngine.toJson(doc, (uint32_t)time(nullptr));
     sendJsonResponse(req, doc);
 }
 
@@ -2066,6 +2066,8 @@ static void handleApiAlertsGet(AsyncWebServerRequest* req) {
 // The JSON bodies this file takes. Eight alert rules with long names are about
 // 2 KB, more than one TCP segment, so all of them go through accumulateBody().
 static constexpr size_t API_MAX_BODY = 4096;
+// Eight rules of three conditions each.
+static constexpr size_t ALERTS_MAX_BODY = 6144;
 static void handleApiAlertsSave(AsyncWebServerRequest* req,
                                 uint8_t* data, size_t len) {
     if (!requireMutatingAuth(req)) return;
@@ -2122,7 +2124,7 @@ static void handleApiAlertsToasts(AsyncWebServerRequest* req) {
         JsonObject o = arr.add<JsonObject>();
         o["rule_id"] = jsonCopy(toast.rule_id);
         o["name"]    = jsonCopy(toast.name);
-        o["value"]   = toast.value;
+        alertValuesToJson(o, toast.values);
         o["ts"]      = toast.ts;
     }
     // The toasts are taken off the queue: a busy answer would lose them.
@@ -2425,7 +2427,7 @@ void registerApiRoutes(AsyncWebServer& server) {
         });
     server.on("/api/alerts", HTTP_POST, answeredInBody, nullptr,
         [](AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
-            String* buf = accumulateBody(r, data, len, index, total, API_MAX_BODY);
+            String* buf = accumulateBody(r, data, len, index, total, ALERTS_MAX_BODY);
             if (!buf) return;
             handleApiAlertsSave(r, (uint8_t*)buf->c_str(), buf->length());
             delete buf;

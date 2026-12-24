@@ -1356,6 +1356,8 @@
     if (feed) _renderOverviewAlertFeed(feed, data.history || []);
     var fi = document.getElementById("al-filter");
     if (fi && fi.value) fi.dispatchEvent(new Event("input"));
+    // The cards were given their heights before the lists were in them.
+    [_alertsDeck, _overviewDeck].forEach(function (d) { if (d) d.repack(); });
   }
 
   // core.js calls this on entering the page, which is built once at load.
@@ -1392,8 +1394,7 @@
 
       var expr = "";
       if (r.expr) {
-        var eu = ovUnit(r.expr.metric, "");
-        expr = esc(r.expr.sensor + " · " + ovMetricLabel(r.expr.metric) + " " + r.expr.op + " " + r.expr.value + (eu ? " " + eu : "") +
+        expr = esc(_ruleText(_ruleConds(r)) +
           (r.expr.duration_s ? " · " + ieT("iotExt.forSeconds", { n: r.expr.duration_s }) : ""));
       }
 
@@ -1402,7 +1403,7 @@
         : (r.lastFiredTs ? _relTime(r.lastFiredTs) : "—");
 
       var acts = (r.actions || []).map(function (a) {
-        return '<span class="badge dim">' + esc(a === "toast" ? ieT("iotExt.actionToast") : a) + '</span>';
+        return '<span class="badge dim">' + esc(a === "toast" ? ieT("iotExt.actionToast") : a === "kindle" ? "Kindle" : a) + '</span>';
       }).join("");
 
       // role="group" + aria-label gives screen readers a single
@@ -1515,11 +1516,82 @@
   }
   var _ruleKeys = null;   // lets go of the keyboard (_dialogKeys)
 
+  // ── Conditions ─────────────────────────────────────────────────────────────
+  // A rule has one to three, all of which must hold: `expr` and the ones in
+  // `and`. Each compares a reading ("above 70") or how far it has moved within
+  // `window_s` ("drop": below the highest value in that time).
+  var ALERT_MAX_CONDS = 3;   // mirrors firmware ALERT_MAX_CONDS
+  var ALERT_WINDOWS = [1800, 3600, 10800];
+  var ALERT_OPS = { ">": "opAbove", ">=": "opAtOrAbove", "<": "opBelow", "<=": "opAtOrBelow", "==": "opEquals",
+                    drop: "opDrop", rise: "opRise" };
+  // Ready-made rules. The pressure limits are the Met Office's "falling" (1.6)
+  // and "falling quickly" (3.6 hPa in three hours). The fall comes before the
+  // storm; the cold, damp air comes with it.
+  var ALERT_READY = [
+    { name: "stormSoon", conds: [
+      { metric: "pressure", op: "drop", value: 3.6, window_s: 10800 },
+      { metric: "humidity", op: ">", value: 70 }] },
+    { name: "stormHere", conds: [
+      { metric: "pressure", op: "drop", value: 1.6, window_s: 10800 },
+      { metric: "humidity", op: "rise", value: 10, window_s: 3600 },
+      { metric: "temperature", op: "drop", value: 3, window_s: 3600 }] },
+    // Airing a room helps only while the air outside is cleaner, and dries it
+    // only when that air holds less water: a dew point of 10 °C is about 38 %
+    // at 25 °C. 30 and 60 % are the EPA's limits for a home; PM2.5 over 50 is
+    // "poor" in the European index. The rest are estimates.
+    { name: "airRoom", duration_s: 600, conds: [
+      { metric: "iaq", op: ">", value: 150, inside: true },
+      { metric: "pm25", op: "<", value: 25 }] },
+    { name: "dampRoom", duration_s: 1800, conds: [
+      { metric: "humidity", op: ">", value: 60, inside: true },
+      { metric: "dew_point", op: "<", value: 10 }] },
+    { name: "shutWindows", duration_s: 600, conds: [
+      { metric: "pm25", op: ">", value: 50 }] },
+    { name: "dryRoom", duration_s: 3600, conds: [
+      { metric: "humidity", op: "<", value: 30, inside: true }] },
+    { name: "iceOutside", conds: [
+      { metric: "temperature", op: "<", value: 1 },
+      { metric: "humidity", op: ">", value: 85 }] },
+  ];
+
+  function _ruleConds(rule) { return rule && rule.expr ? [rule.expr].concat(rule.and || []) : []; }
+  function _isChange(op) { return op === "drop" || op === "rise"; }
+  function _windowText(s) {
+    return s % 3600 ? ieT("iotExt.windowMin", { n: Math.round(s / 60) }) : ieT("iotExt.windowHours", { n: s / 3600 });
+  }
+  function _condText(c) {
+    var u = ovUnit(c.metric, ""), v = c.value + (u ? " " + u : "");
+    return ovMetricLabel(c.metric) + " " + (_isChange(c.op)
+      ? ieT(c.op === "drop" ? "iotExt.condDrop" : "iotExt.condRise", { v: v, w: _windowText(c.window_s) })
+      : c.op + " " + v);
+  }
+  // The whole rule, with a sensor that several conditions share named once.
+  function _ruleText(conds) {
+    return conds.map(function (c, i) {
+      return (i && conds[i - 1].sensor === c.sensor ? "" : c.sensor + " · ") + _condText(c);
+    }).join(" + ");
+  }
+  // The sensor a ready-made rule starts with: one that has what it asks for,
+  // the one outside, or `inside`, if its name or type tells.
+  function _readySensor(sensors, metric, all, inside) {
+    var best = "", top = -1;
+    sensors.forEach(function (s) {
+      var has = s.metrics || [];
+      if (has.indexOf(metric) === -1 || s.enabled === false) return;
+      var out = (/out|garden|yard|balcon|terrac|вън|двор|градин|балкон|терас/i.test(s.id + " " + (s.name || "")) ? 8 : 0) +
+                (s.type === "remote" ? 4 : 0);
+      var n = (inside ? 12 - out : out) +
+              (!inside && all.every(function (m) { return has.indexOf(m) !== -1; }) ? 2 : 0) +
+              (s.status === "ok" ? 1 : 0);
+      if (n > top) { top = n; best = s.id; }
+    });
+    return best;
+  }
+
   function alNewRule() { _ruleModalOpen(null); }
 
   // The editor for a new rule, or for `rule`.
   function _ruleModalOpen(rule) {
-    var expr = (rule && rule.expr) || {};
     var title = ieT(rule ? "iotExt.editRule" : "iotExt.newRule");
     if (!rule && _alertsData && (_alertsData.rules || []).length >= ALERT_MAX_RULES) {
       showToast(ieT("iotExt.ruleLimitReached"), ieT("iotExt.ruleLimitReachedMsg", { n: ALERT_MAX_RULES }), "warn");
@@ -1531,24 +1603,26 @@
     ov.id = "rule-modal";
     if (rule) ov.dataset.ruleId = rule.id;
     ov.innerHTML =
-      '<div class="popup-content" style="width:min(480px,92vw)" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      '<div class="popup-content" style="width:min(520px,92vw)" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">' +
           '<div style="font-weight:600;display:flex;align-items:center;gap:8px"><span data-icon="' + (rule ? "pencil" : "bell-plus") + '"></span> ' + esc(title) + '</div>' +
           '<button type="button" class="btn-mini" id="rule-cancel-x" aria-label="' + esc(ieT("common.close")) + '"><span data-icon="x"></span></button>' +
         '</div>' +
         '<div class="form-grid">' +
+          (rule ? "" :
+            '<div class="field" style="grid-column:1/-1"><label id="rule-ready-l">' + esc(ieT("iotExt.readyRules")) + '</label>' +
+              '<div id="rule-ready" role="group" aria-labelledby="rule-ready-l">' + ALERT_READY.map(function (r, i) {
+                return '<button type="button" class="btn" data-ready="' + i + '">' + esc(ieT("iotExt." + r.name)) + '</button>';
+              }).join("") + '</div></div>') +
           '<div class="field" style="grid-column:1/-1"><label>' + esc(ieT("iotExt.ruleName")) + '</label><input class="input" id="rule-name" maxlength="32" placeholder="' + esc(ieT("iotExt.ruleNamePh")) + '"></div>' +
-          '<div class="field"><label>' + esc(ieT("iotExt.sensor")) + '</label><select class="input" id="rule-sensor"><option value="">' + esc(ieT("common.loading")) + '</option></select></div>' +
-          '<div class="field"><label>' + esc(ieT("iotExt.metric")) + '</label><select class="input" id="rule-metric"><option value="">' + esc(ieT("iotExt.metricPlaceholder")) + '</option></select></div>' +
-          '<div class="field"><label>' + esc(ieT("iotExt.condition")) + '</label><select class="input" id="rule-op">' +
-            '<option value="&gt;">' + esc(ieT("iotExt.opAbove")) + '</option><option value="&gt;=">' + esc(ieT("iotExt.opAtOrAbove")) + '</option>' +
-            '<option value="&lt;">' + esc(ieT("iotExt.opBelow")) + '</option><option value="&lt;=">' + esc(ieT("iotExt.opAtOrBelow")) + '</option>' +
-            '<option value="==">' + esc(ieT("iotExt.opEquals")) + '</option></select></div>' +
-          '<div class="field"><label>' + esc(ieT("iotExt.thresholdValue")) + '</label><input class="input mono" id="rule-value" type="number" step="any" placeholder="0.0"></div>' +
+          '<div class="field" style="grid-column:1/-1"><label id="rule-conds-l">' + esc(ieT("iotExt.conditions")) + '</label>' +
+            '<div id="rule-conds" role="group" aria-labelledby="rule-conds-l"></div>' +
+            '<button type="button" class="btn" id="rule-add" style="align-self:flex-start"><span data-icon="plus"></span> ' + esc(ieT("iotExt.addCondition")) + '</button></div>' +
           '<div class="field"><label>' + esc(ieT("iotExt.sustainedFor")) + '</label><input class="input mono" id="rule-duration" type="number" min="0" step="1" value="0"><div class="hint">' + esc(ieT("iotExt.sustainedForHint")) + '</div></div>' +
-          '<div class="field"><label>' + esc(ieT("iotExt.actions")) + '</label><div style="display:flex;gap:14px;align-items:center;height:34px">' +
+          '<div class="field"><label>' + esc(ieT("iotExt.actions")) + '</label><div style="display:flex;gap:8px 14px;flex-wrap:wrap;align-items:center;min-height:34px">' +
             '<label class="check"><input type="checkbox" id="rule-act-toast" checked><span>' + esc(ieT("iotExt.actionToast")) + '</span></label>' +
-            '<label class="check"><input type="checkbox" id="rule-act-mqtt"><span>MQTT</span></label></div></div>' +
+            '<label class="check"><input type="checkbox" id="rule-act-mqtt"><span>MQTT</span></label>' +
+            '<label class="check" title="' + esc(ieT("iotExt.actionKindleHint")) + '"><input type="checkbox" id="rule-act-kindle"><span>Kindle</span></label></div></div>' +
         '</div>' +
         '<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">' +
           '<button type="button" class="btn" id="rule-cancel">' + esc(ieT("common.cancel")) + '</button>' +
@@ -1558,93 +1632,152 @@
     document.body.appendChild(ov);
     reIcons(ov);
     _ruleKeys = _dialogKeys(ov, _ruleModalClose);
-    ov.addEventListener("click", function (e) { if (e.target === ov) _ruleModalClose(); });
+    _dialogBackdrop(ov, _ruleModalClose);
     document.getElementById("rule-cancel").addEventListener("click", _ruleModalClose);
     document.getElementById("rule-cancel-x").addEventListener("click", _ruleModalClose);
 
-    // Sensor dropdown + dependent metric dropdown
-    var sensorSel = document.getElementById("rule-sensor");
-    var metricSel = document.getElementById("rule-metric");
-    var sensorsCache = [];
-    // The metrics of the chosen sensor. A rule's own metric stays on offer
-    // even if the sensor is gone or has not reported it since the restart.
-    function fillMetrics(keep) {
-      var s = sensorsCache.filter(function (x) { return x.id === sensorSel.value; })[0];
-      var list = ((s && s.metrics) || []).slice();
-      if (keep && list.indexOf(keep) === -1) list.unshift(keep);
-      metricSel.innerHTML = list.length
-        ? list.map(function (m) { return '<option value="' + esc(m) + '">' + esc(ovMetricLabel(m)) + '</option>'; }).join("")
-        : '<option value="">' + esc(ieT("iotExt.metricPlaceholder")) + '</option>';
-      if (keep) metricSel.value = keep;
+    var list = document.getElementById("rule-conds");
+    var addBtn = document.getElementById("rule-add");
+    var nameEl = document.getElementById("rule-name");
+    var sensors = [], listState = "common.loading";
+
+    function options(pairs, value) {
+      return pairs.map(function (p) {
+        return '<option value="' + esc(p[0]) + '"' + (p[0] === value ? " selected" : "") + '>' + esc(p[1]) + '</option>';
+      }).join("");
     }
-    function keepSensor() {
-      if (!expr.sensor) return;
-      if (!sensorsCache.some(function (s) { return s.id === expr.sensor; })) {
-        sensorSel.insertAdjacentHTML("beforeend", '<option value="' + esc(expr.sensor) + '">' + esc(expr.sensor) + '</option>');
+    // One condition's row. What it was opened with stays on offer: a sensor
+    // that is gone, or a metric it has not reported since the restart.
+    function addCond(c) {
+      var row = document.createElement("div");
+      row.className = "rule-cond";
+      var sel = function (cls, label) { return '<select class="input ' + cls + '" aria-label="' + esc(ieT(label)) + '"></select>'; };
+      row.innerHTML = sel("rc-sensor", "iotExt.sensor") + sel("rc-metric", "iotExt.metric") +
+        '<button type="button" class="btn-mini rc-del" title="' + esc(ieT("iotExt.removeCondition")) + '" aria-label="' + esc(ieT("iotExt.removeCondition")) + '"><span data-icon="x"></span></button>' +
+        '<div class="rc-test">' + sel("rc-op", "iotExt.condition") +
+          '<input class="input mono rc-value" type="number" step="any" placeholder="0.0" aria-label="' + esc(ieT("iotExt.thresholdValue")) + '">' +
+          '<span class="rc-unit"></span>' +
+          '<label class="rc-within"><span>' + esc(ieT("iotExt.within")) + '</span>' + sel("rc-window", "iotExt.within") + '</label></div>';
+      var q = function (cls) { return row.querySelector("." + cls); };
+      function show() {
+        q("rc-within").hidden = !_isChange(q("rc-op").value);
+        q("rc-unit").textContent = ovUnit(q("rc-metric").value, "");
       }
-      sensorSel.value = expr.sensor;
-      fillMetrics(expr.metric);
+      function fillMetrics(keep) {
+        var s = sensors.filter(function (x) { return x.id === q("rc-sensor").value; })[0];
+        var ms = ((s && s.metrics) || []).slice();
+        if (keep && ms.indexOf(keep) === -1) ms.unshift(keep);
+        q("rc-metric").innerHTML = options(ms.length ? ms.map(function (m) { return [m, ovMetricLabel(m)]; })
+                                                     : [["", ieT("iotExt.metricPlaceholder")]], keep);
+        show();
+      }
+      row._fill = function () {
+        var pairs = sensors.map(function (s) { return [s.id, s.name || s.id]; });
+        if (c.sensor && !sensors.some(function (s) { return s.id === c.sensor; })) pairs.push([c.sensor, c.sensor]);
+        q("rc-sensor").innerHTML = options([["", ieT(listState)]].concat(pairs), c.sensor);
+        fillMetrics(c.metric);
+      };
+      q("rc-op").innerHTML = options(Object.keys(ALERT_OPS).map(function (o) { return [o, ieT("iotExt." + ALERT_OPS[o])]; }), c.op || ">");
+      var win = c.window_s || 10800;
+      q("rc-window").innerHTML = options((ALERT_WINDOWS.indexOf(win) === -1 ? [win].concat(ALERT_WINDOWS) : ALERT_WINDOWS)
+        .map(function (s) { return [String(s), _windowText(s)]; }), String(win));
+      if (c.value !== undefined) q("rc-value").value = c.value;
+      list.appendChild(row);
+      row._fill();
+      reIcons(row);
+      q("rc-sensor").addEventListener("change", function () { fillMetrics(); });
+      q("rc-metric").addEventListener("change", show);
+      q("rc-op").addEventListener("change", show);
+      q("rc-del").addEventListener("click", function () { ov._touched = true; row.remove(); count(); addBtn.focus(); });
+      count();
     }
+    function count() {
+      list.classList.toggle("one", list.children.length === 1);   // the last one has no bin
+      addBtn.hidden = list.children.length >= ALERT_MAX_CONDS;
+    }
+    addBtn.addEventListener("click", function () {
+      ov._touched = true;
+      // The next one is most often about the same sensor.
+      var last = list.lastElementChild.querySelector(".rc-sensor").value;
+      addCond({ sensor: last });
+      list.lastElementChild.querySelector(".rc-metric").focus();
+    });
+
     if (rule) {
-      document.getElementById("rule-name").value = rule.name || "";
-      document.getElementById("rule-op").value = expr.op || ">";
-      document.getElementById("rule-value").value = expr.value;
-      document.getElementById("rule-duration").value = expr.duration_s || 0;
+      nameEl.value = rule.name || "";
+      document.getElementById("rule-duration").value = (rule.expr && rule.expr.duration_s) || 0;
       document.getElementById("rule-act-toast").checked = (rule.actions || []).indexOf("toast") !== -1;
       document.getElementById("rule-act-mqtt").checked = (rule.actions || []).indexOf("mqtt") !== -1;
+      document.getElementById("rule-act-kindle").checked = (rule.actions || []).indexOf("kindle") !== -1;
     }
-    document.getElementById("rule-name").focus();
+    (rule && rule.expr ? _ruleConds(rule) : [{}]).forEach(addCond);
+
     // Off until the sensor list is in: before that a rule has no sensor yet.
     var saveBtn = document.getElementById("rule-save");
-    saveBtn.disabled = true;
+    var waiting = [saveBtn, addBtn].concat(Array.from(ov.querySelectorAll("[data-ready]")));
+    waiting.forEach(function (b) { b.disabled = true; });
+    ov.querySelectorAll("[data-ready]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var ready = ALERT_READY[+b.dataset.ready];
+        ov._touched = true;
+        var all = ready.conds.map(function (c) { return c.metric; });
+        list.innerHTML = "";
+        ready.conds.forEach(function (c) {
+          addCond(Object.assign({ sensor: _readySensor(sensors, c.metric, all, c.inside) }, c));
+        });
+        nameEl.value = ieT("iotExt." + ready.name);
+        document.getElementById("rule-duration").value = ready.duration_s || 0;
+        document.getElementById("rule-act-kindle").checked = true;
+      });
+    });
+    nameEl.focus();
     getSensors().then(function (d) {
-      sensorsCache = (d && d.sensors) || [];
-      sensorSel.innerHTML = '<option value="">' + esc(ieT("iotExt.sensorPlaceholder")) + '</option>' + sensorsCache.map(function (s) {
-        return '<option value="' + esc(s.id) + '">' + esc(s.name || s.id) + '</option>';
-      }).join("");
-      keepSensor();
+      sensors = (d && d.sensors) || [];
+      listState = "iotExt.sensorPlaceholder";
     }).catch(function () {
-      sensorSel.innerHTML = '<option value="">' + esc(ieT("iotExt.sensorsFailedToLoad")) + '</option>';
-      keepSensor();
-    }).then(function () { saveBtn.disabled = false; });
-    sensorSel.addEventListener("change", function () { fillMetrics(); });
+      listState = "iotExt.sensorsFailedToLoad";
+    }).then(function () {
+      Array.from(list.children).forEach(function (row) { row._fill(); });
+      waiting.forEach(function (b) { b.disabled = false; });
+    });
 
     saveBtn.addEventListener("click", _ruleModalSave);
   }
 
   function _ruleModalSave() {
-    var nameEl   = document.getElementById("rule-name");
-    var sensorEl = document.getElementById("rule-sensor");
-    var metricEl = document.getElementById("rule-metric");
-    var opEl     = document.getElementById("rule-op");
-    var valEl    = document.getElementById("rule-value");
-    var durEl    = document.getElementById("rule-duration");
-    var toastEl  = document.getElementById("rule-act-toast");
-    var mqttEl   = document.getElementById("rule-act-mqtt");
-    if (!sensorEl || !metricEl || !valEl) {
-      showToast(ieT("iotExt.errorTitle"), ieT("iotExt.ruleFormMissing"), "err");
-      return;
-    }
-    var name   = ((nameEl && nameEl.value) || "").trim();
-    var sensor = sensorEl.value;
-    var metric = metricEl.value;
-    var op     = (opEl && opEl.value) || ">";
-    var valStr = valEl.value;
+    var list    = document.getElementById("rule-conds");
+    var durEl   = document.getElementById("rule-duration");
+    var toastEl = document.getElementById("rule-act-toast");
+    var mqttEl  = document.getElementById("rule-act-mqtt");
+    var name    = document.getElementById("rule-name").value.trim();
     // min="0" on the input doesn't stop typed negatives (no native form
     // submit) — clamp so duration_s never goes negative into the uint32.
-    var dur    = Math.max(0, parseInt((durEl && durEl.value) || "0", 10) || 0);
-    if (!sensor || !metric) { showToast(ieT("iotExt.missingField"), ieT("iotExt.pickSensorAndMetric"), "warn"); return; }
-    if (valStr === "" || isNaN(+valStr)) { showToast(ieT("iotExt.missingField"), ieT("iotExt.enterNumericThreshold"), "warn"); return; }
+    var dur     = Math.max(0, parseInt(durEl.value || "0", 10) || 0);
+    var wrong   = "";
+    var conds = Array.from(list.children).map(function (row) {
+      var get = function (cls) { return row.querySelector("." + cls).value; };
+      var c = { sensor: get("rc-sensor"), metric: get("rc-metric"), op: get("rc-op"), value: +get("rc-value") };
+      if (_isChange(c.op)) c.window_s = +get("rc-window");
+      if (!wrong) {
+        wrong = !c.sensor || !c.metric ? "iotExt.pickSensorAndMetric"
+              : get("rc-value") === "" || isNaN(c.value) ? "iotExt.enterNumericThreshold"
+              : _isChange(c.op) && c.value <= 0 ? "iotExt.changeAboveZero" : "";
+      }
+      return c;
+    });
+    if (wrong) { showToast(ieT("iotExt.missingField"), ieT(wrong), "warn"); return; }
     var actions = [];
-    if (toastEl && toastEl.checked) actions.push("toast");
-    if (mqttEl && mqttEl.checked)   actions.push("mqtt");
+    if (toastEl.checked) actions.push("toast");
+    if (mqttEl.checked) actions.push("mqtt");
+    if (document.getElementById("rule-act-kindle").checked) actions.push("kindle");
     if (!actions.length) actions = ["toast"];   // matches the firmware default
 
     var ov = document.getElementById("rule-modal");
     var editId = ov && ov.dataset.ruleId;
     var fields = {
-      name: _utf8Clip(name || (sensor + "." + metric + " " + op + " " + valStr), RULE_NAME_BYTES),
-      expr: { sensor: sensor, metric: metric, op: op, value: +valStr, duration_s: dur },
+      name: _utf8Clip(name || _ruleText(conds), RULE_NAME_BYTES),
+      expr: Object.assign({}, conds[0], { duration_s: dur }),
+      and: conds.slice(1),
       actions: actions,
     };
 
@@ -1655,16 +1788,16 @@
       if (editId) {
         var r = _ruleById(rules, editId);
         if (!r) throw new Error(ieT("iotExt.ruleGone"));
-        r.name = fields.name; r.expr = fields.expr; r.actions = fields.actions;
+        r.name = fields.name; r.expr = fields.expr; r.and = fields.and; r.actions = fields.actions;
         return;
       }
       if (rules.length >= ALERT_MAX_RULES) throw new Error(ieT("iotExt.ruleLimitReachedShort", { n: ALERT_MAX_RULES }));
       // id must fit the firmware's 23 bytes: short slug + base36 suffix
-      var slug = (name || metric).toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 9);
+      var slug = (name || conds[0].metric).toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 9);
       rules.push({
         id: (slug || "rule") + "_" + Date.now().toString(36).slice(-5),
         name: fields.name, enabled: true, snooze_until: 0,
-        expr: fields.expr, actions: fields.actions,
+        expr: fields.expr, and: fields.and, actions: fields.actions,
       });
     })
       .then(function () {
@@ -1709,7 +1842,7 @@
       change(rules);
       var body = rules.map(function (r) {      // settings only, not the live state
         return { id: r.id, name: r.name, enabled: !!r.enabled, snooze_until: r.snooze_until || 0,
-                 expr: r.expr, actions: r.actions };
+                 expr: r.expr, and: r.and && r.and.length ? r.and : undefined, actions: r.actions };
       });
       return postWithCsrf("/api/alerts", {
         method: "POST",
@@ -1790,7 +1923,7 @@
           showToast(ieT("iotExt.moreAlerts", { n: list.length - newest.length }), ieT("iotExt.moreAlertsHint"), "warn");
         }
         newest.forEach(function (a) {
-          showToast(a.name || a.rule_id, _alertValueText(a.rule_id, a.value) + " · " + _relTime(a.ts), "warn");
+          showToast(a.name || a.rule_id, _alertValueText(a) + " · " + _relTime(a.ts), "warn");
         });
         // The page and the badges follow: at once after an alert, and once a
         // minute while there is a state on show that may have ended.
@@ -1799,15 +1932,23 @@
       .catch(function () {});
   }
 
-  // A rule's reading as text: "31.2 °C" when the rule is known, else the number.
-  // `changed`: the rule watched another metric when this value was read.
-  function _alertValueText(ruleId, value, changed) {
-    var rule = !changed && _alertsData && _ruleById(_alertsData.rules || [], ruleId);
-    var m = rule && rule.expr && rule.expr.metric;
-    if (value === undefined || value === null) return "";
-    if (!m) return String(Math.round(value * 100) / 100);
-    var u = ovUnit(m, "");
-    return ovFmtValue(m, value) + (u ? " " + u : "");
+  // What a notice or a line of the history measured: "31.2 °C", and for several
+  // conditions or a change "Pressure −4.2 hPa in 3 h, Humidity 82 %". A rule
+  // that is gone, or has other conditions by now, leaves the bare number.
+  function _alertValueText(a) {
+    if (a.value === undefined || a.value === null) return "";
+    var conds = _ruleConds(_alertsData && _ruleById(_alertsData.rules || [], a.rule_id));
+    var vals = a.values || [a.value];
+    if (a.changed || conds.length !== vals.length) return String(Math.round(a.value * 100) / 100);
+    var plain = conds.length === 1 && !_isChange(conds[0].op);
+    return conds.map(function (c, i) {
+      // A change keeps its tenths: a storm is a fall of 3.6 hPa, not of 4.
+      var u = ovUnit(c.metric, "");
+      var t = (_isChange(c.op) ? Math.round(vals[i] * 10) / 10 : ovFmtValue(c.metric, vals[i])) + (u ? " " + u : "");
+      if (plain) return t;
+      if (_isChange(c.op)) t = ieT("iotExt.movedIn", { v: (c.op === "drop" ? "−" : "+") + t, w: _windowText(c.window_s) });
+      return ovMetricLabel(c.metric) + " " + t;
+    }).join(", ");
   }
 
   // A rule by name, for the history; one deleted since is left with its id.
@@ -1821,7 +1962,7 @@
     return '<div class="alert-feed-row">' +
       '<span class="af-time">' + esc(_relTime(h.ts)) + '</span>' +
       '<div><div class="af-name">' + esc(_ruleName(h.rule_id)) + '</div>' +
-        '<div class="af-val">' + esc(_alertValueText(h.rule_id, h.value, h.changed)) + '</div></div>' +
+        '<div class="af-val">' + esc(_alertValueText(h)) + '</div></div>' +
       '<span class="badge ' + (h.outcome === "fired" ? "err" : "dim") + '">' + esc(_outcomeText(h.outcome)) + '</span>' +
     '</div>';
   }
@@ -2318,7 +2459,7 @@
     wizUpdateIfaceFields();
 
     wiz.querySelector("#wizClose").addEventListener("click", closeWizard);
-    wiz.addEventListener("click", function (e) { if (e.target === wiz) closeWizard(); });
+    _dialogBackdrop(wiz, closeWizard);
 
     wiz.querySelector("#wizPrev").addEventListener("click", function () {
       if (_wizStep > 1) { _wizStep--; updateWizard(); }
@@ -2356,6 +2497,17 @@
 
   // Keyboard for a dialog: Escape closes it, Tab stays inside, and the focus
   // goes back to what opened it. Returns the function that lets go.
+  // A click beside a dialog closes it, unless something was already filled in:
+  // then only its own buttons and Escape do. `box` is the backdrop.
+  function _dialogBackdrop(box, close) {
+    function touched() { box._touched = true; }
+    box.addEventListener("input", touched);
+    box.addEventListener("change", touched);
+    box.addEventListener("click", function (e) {
+      if (clickedBackdrop(e, box) && !box._touched) close();
+    });
+  }
+
   function _dialogKeys(box, close) {
     var opener = document.activeElement;
     function onKey(e) {
@@ -2588,6 +2740,7 @@
     // requests (board profiles, pins, platform config) on every page load.
     if (!_wizardEl._pinsWired) { _wizardEl._pinsWired = true; wizWirePins(_wizardEl); }
     _wizStep = 1;
+    _wizardEl._touched = false;
     updateWizard();
     _wizardEl.classList.add("visible");
     if (_wizKeys) _wizKeys();

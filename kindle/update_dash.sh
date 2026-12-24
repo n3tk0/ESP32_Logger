@@ -343,7 +343,7 @@ payload_key_ok() {
         # where the image's plot area is inside the image. CH_Z* are the
         # second line's values down the right, when it has a scale of its own.
         CH_Y[0-9]|CH_Y[0-9]W|CH_Z[0-9]|CH_Z[0-9]W|CH_H[0-9]|CH_H[0-9]W) return 0 ;;
-        CH_L|CH_R|CH_T|CH_B|CH_NOTE|CH_ALERT|CH_ALERTW|ALERTS) return 0 ;;
+        CH_L|CH_R|CH_T|CH_B|CH_NOTE|CH_ALERT|CH_ALERTW|ALERTS|ALERT_MSG|ALERT_SUB) return 0 ;;
         # A newer copy of these scripts, on offer from the collector — see
         # pkg_check(). Each one is checked again where it is used.
         PKG_VER|PKG_MD5|PKG_SIZE) return 0 ;;
@@ -3180,7 +3180,7 @@ zones_forget() {
     # And the offer: a collector that stops offering a package stops sending
     # the keys, and load_kv only ever assigns.
     unset PKG_VER PKG_MD5 PKG_SIZE 2>/dev/null
-    unset ALERTS CH_ALERT CH_ALERTW 2>/dev/null
+    unset ALERTS CH_ALERT CH_ALERTW ALERT_MSG ALERT_SUB 2>/dev/null
     return 0
 }
 
@@ -4512,16 +4512,36 @@ grid_caption() {
 # from, as large as its column takes.
 stale_banner() {
     # $1=x $2=width $3=how far down it may come -> BAN_B, the banner's bottom
-    local sz txt n pad
+    local txt
     since_text
     tr_own "No link since" "Няма връзка от"
     txt="${LBL_LOST:-$TR} $SINCE"
     if [ -z "$SINCE" ]; then
         tr_own "No link to the collector" "Няма връзка с Collector"; txt="$TR"
     fi
+    banner "$1" "$2" "$3" "$txt"
+}
+
+# An alert with the Kindle action that is firing: its name, and at the right
+# what it measured when there is room for that beside it.
+alert_banner() { banner "$1" "$2" "$3" "$ALERT_MSG" "${ALERT_SUB:-}"; }
+
+banner() {
+    # $1=x $2=width $3=how far down it may come $4=text $5=small, at the right
+    #  -> BAN_B, the banner's bottom
+    local txt="$4" sz n pad ssz sw
     # About 0.6 of the size a letter in the bold faces, capitals and Cyrillic
     # alike; measured by letters because FBInk will not say.
     str_chars "$txt"; n="${STR_N:-1}"; [ "$n" -gt 0 ] || n=1
+    # Too long for the smallest type: whole words go from its end, or it would
+    # run on past the plate. By words, because the shell here cuts by bytes.
+    pad=$(( ($2 - 12) * 10 / 66 )); [ "$pad" -gt 8 ] || pad=8
+    if [ "$n" -gt "$pad" ]; then
+        while [ "$n" -gt $(( pad - 3 )) ] && [ "${txt% *}" != "$txt" ]; do
+            txt="${txt% *}"; txt="${txt% ·}"; str_chars "$txt"; n="$STR_N"
+        done
+        txt="$txt..."; n=$(( n + 3 ))
+    fi
     sz=$(( ($2 - 12) * 10 / (n * 6) ))
     pad=$(( 36 * ${ZW:-600} / 600 ))
     [ "${LAND:-0}" = "1" ] && pad=$(( 36 * ${ZH:-600} / 600 ))
@@ -4537,11 +4557,22 @@ stale_banner() {
     [ "$sz" -lt 11 ] && sz=11
     pad=$(( sz / 4 ))
     h=$(( sz * ${TEXT_PX_MILLE:-1160} / 1000 + 2 * pad ))
-    DIM_WAS="$DIM"; DIM=""
+    # In its own pens: the readings' grey is not for it, nor a black headline's.
+    local dim_was="${DIM:-}" inv_was="${DRAW_INV:-}"
+    DIM=""; DRAW_INV=""
     fill_rect "$(( $1 - 6 ))" "$top" "$(( $2 + 12 ))" "$h" BLACK
     draw_text_bold_inv "$1" "$(( top + (h - sz) / 2 ))" "$sz" "$txt"
-    DIM="$DIM_WAS"
+    if [ -n "${5:-}" ]; then
+        ssz=$(( sz * 6 / 10 )); [ "$ssz" -lt 11 ] && ssz=11
+        str_chars "$5"; sw=$(( ssz * ${STR_N:-1} * 6 / 10 ))
+        [ $(( sz * n * 6 / 10 + sz / 2 + sw )) -le "$2" ] && \
+            draw_text_bold_inv "$(( $1 + $2 - sw ))" "$(( top + (h - ssz) / 2 ))" "$ssz" "$5"
+    fi
     BAN_B=$(( top + h ))
+    # On a black headline a white line under it, or the two are one plate.
+    [ -n "$inv_was" ] && fill_rect "$(( $1 - 6 ))" "$BAN_B" "$(( $2 + 12 ))" 3 WHITE
+    DIM="$dim_was"; DRAW_INV="$inv_was"
+    return 0
 }
 # The line under the headline while the readings are old: the address that does
 # not answer and the way to look for another, in place of a day's range and an
@@ -4582,21 +4613,24 @@ draw_zones() {
     [ "${HERO_LINE:-0}" = "1" ] && \
         draw_line HERO "$lx" "${HERO_Y:-38}" "${HEAD_W:-564}" "$(( ${SUB_Y:-180} - ${HERO_Y:-40} ))"
     # On a plate it waits for the figures, whose black box reaches up into it.
-    [ -n "${DIM:-}${DRAW_INV:-}" ] || \
+    [ -n "${DIM:-}${DRAW_INV:-}${ALERT_MSG:-}" ] || \
         draw_text_reg "$lx" "${TOP_Y:-20}" "$lab_sz" "${LAB_INK:-GRAY7}" "$Z_GROUP_OUT"
 
     local hero_sz="${HERO_SZ:-84}" hero_y="${HERO_Y:-38}" hx="$lx" sx0="$lx"
     local big_max="${BIG_SZ:-44}" sub="${Z_SUB:-}" subw="${Z_SUB_ADVW:-0}"
-    if [ -n "${DIM:-}" ]; then
+    if [ -n "${DIM:-}${ALERT_MSG:-}" ]; then
         # The banner is taller than the heading it stands in for: the figures
         # give up what it needs from their top, and keep their foot.
-        stale_banner "$lx" "${HEAD_W:-${COL_L_W:-270}}" "$(( hero_y + hero_sz / 5 ))"
+        local ban_low=$(( hero_y + hero_sz / 5 )) ban=alert_banner
+        # An alert from before an outage says nothing of now.
+        [ -n "${DIM:-}" ] && ban=stale_banner
+        $ban "$lx" "${HEAD_W:-${COL_L_W:-270}}" "$ban_low"
         local cut=$(( BAN_B + 4 - hero_y ))
         if [ "$cut" -gt 0 ] && [ "$cut" -lt $(( hero_sz / 2 )) ]; then
             big_max=$(( big_max * (hero_sz - cut) / hero_sz ))
             hero_sz=$(( hero_sz - cut )); hero_y=$(( hero_y + cut ))
         fi
-        if [ -n "$sub" ]; then
+        if [ -n "$sub" ] && [ -n "${DIM:-}" ]; then
             stale_hint "${HEAD_W:-${COL_L_W:-270}}" "${SUB_SZ:-14}"
             sub="$HINT"; subw=0
         fi
@@ -4649,8 +4683,13 @@ draw_zones() {
     # wording, the unit and the rounding are the page's and not this script's.
     [ -n "$sub" ] && \
         draw_text_reg "$sx0" "${SUB_Y:-128}" "${SUB_SZ:-14}" "${LAB_INK:-GRAY7}" "$sub"
-    [ -n "${DRAW_INV:-}" ] && \
-        draw_text_reg "$lx" "${TOP_Y:-20}" "$lab_sz" "${LAB_INK:-GRAY7}" "$Z_GROUP_OUT"
+    if [ -n "${DRAW_INV:-}" ]; then
+        if [ -n "${ALERT_MSG:-}" ]; then
+            alert_banner "$lx" "${HEAD_W:-${COL_L_W:-270}}" "$ban_low"
+        else
+            draw_text_reg "$lx" "${TOP_Y:-20}" "$lab_sz" "${LAB_INK:-GRAY7}" "$Z_GROUP_OUT"
+        fi
+    fi
     zone_done
     # The wall page's rule under the headline's row, which runs the width of
     # the page: the grid and the indoor readings are under it, side by side.
@@ -4867,7 +4906,8 @@ draw_zones() {
 # anything first, and the page it stops appearing on is the one that ought to
 # warn about it.
 draw_battery_badge() {
-    [ "${OUT_BATT_WARN:-0}" = "1" ] && [ -z "${DIM:-}" ] || return 0
+    # It stands on the heading's line, which a strip across the top takes.
+    [ "${OUT_BATT_WARN:-0}" = "1" ] && [ -z "${DIM:-}${ALERT_MSG:-}" ] || return 0
     draw_image "$ICON_DIR/fc_batt.bmp" "$BATT_X" "$BATT_Y"
 }
 
