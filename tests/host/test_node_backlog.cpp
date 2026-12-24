@@ -182,6 +182,23 @@ static void test_an_hour_of_outage_fits_and_says_what_it_lost() {
     CHECK_EQ(r.count(), CAPACITY);
 }
 
+static void test_a_reading_keeps_its_number() {
+    static Ring r;
+    r = Ring();
+    CHECK_EQ(r.firstSeq(), 0u);
+    for (int i = 0; i < 5; i++) r.push(mk(1000u * (uint32_t)(i / 2), (float)i));
+    CHECK_EQ(r.firstSeq(), 0u);
+    CHECK_EQ(r.newestFrom(), 4);                         // 0 0 1 1 2
+    r.drop(3);
+    CHECK_EQ(r.firstSeq(), 3u);
+    CHECK_EQ(r.newestFrom(), 1);
+    for (int i = 5; i < 400; i++) r.push(mk(9u, (float)i));
+    // Dropped to make room or delivered: the number still names the reading.
+    CHECK(r.at(0).value == (float)r.firstSeq());
+    r = Ring();
+    CHECK_EQ(r.newestFrom(), 0);
+}
+
 int main() {
     RUN(test_it_hands_them_back_oldest_first);
     RUN(test_a_full_ring_drops_the_start_of_the_outage);
@@ -190,5 +207,6 @@ int main() {
     RUN(test_age_survives_the_49_day_rollover);
     RUN(test_what_a_batch_looks_like_on_the_wire);
     RUN(test_an_hour_of_outage_fits_and_says_what_it_lost);
+    RUN(test_a_reading_keeps_its_number);
     return SUMMARY();
 }

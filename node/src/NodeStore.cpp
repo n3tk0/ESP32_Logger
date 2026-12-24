@@ -42,6 +42,11 @@ static void seedDefaults(NodeConfig& c) {
     copyStr(c.net.basic_user, sizeof(c.net.basic_user), COLLECTOR_BASIC_USER);
     copyStr(c.net.basic_pass, sizeof(c.net.basic_pass), COLLECTOR_BASIC_PASS);
     copyStr(c.name,           sizeof(c.name),           NODE_ID);
+    if (c.name[0] == '\0') {
+        // Two nodes flashed with the same .bin must not post under one name:
+        // the collector would show them as one sensor jumping between places.
+        snprintf(c.name, sizeof(c.name), "node-%06x", (unsigned)(ESP.getChipId() & 0xFFFFFF));
+    }
     c.net.port = COLLECTOR_PORT;
 
     // The placeholder SSID is not a network. Treating it as one would make the
@@ -127,8 +132,19 @@ static bool mountFs() {
     // A node fresh from the factory has no filesystem image; formatting on
     // first mount is the difference between "portal comes up" and "nothing
     // works and the serial log says FS error".
-    if (!LittleFS.begin()) {
-        LOGLN("[cfg] LittleFS mount failed, formatting");
+    //
+    // ONLY A SECOND FAILURE FORMATS. A read that fails because the supply
+    // sagged at power-on is not a broken filesystem, and formatting it takes
+    // the WiFi settings with it. The core's own begin() formats on the first
+    // failure unless told not to.
+    LittleFS.setConfig(LittleFSConfig(false));
+    bool ok = LittleFS.begin();
+    if (!ok) {
+        delay(500);
+        ok = LittleFS.begin();
+    }
+    if (!ok) {
+        LOGLN("[cfg] LittleFS mount failed twice, formatting");
         if (!LittleFS.format() || !LittleFS.begin()) {
             LOGLN("[cfg] format failed; running on defaults only");
             return false;
@@ -298,12 +314,18 @@ bool syncLoad(SyncState& out) {
         const uint16_t rev = e["rev"] | 0;
         if (rev) out.err.set(rev, e["field"] | "", e["reason"] | "");
     }
+    JsonObjectConst fw = doc["fw"];
+    const char* md5 = fw["md5"] | "";
+    if (NodeFw::isMd5Hex(md5)) {
+        out.fw.set(md5, fw["attempt"] | 0u, fw["mode"] | 0);
+        out.fw.reported = fw["reported"] | false;
+    }
     return true;
 }
 
 bool syncSave(const SyncState& s) {
     if (!mountFs()) return false;
-    if (s.trialRev == 0 && !s.err.pending()) {
+    if (s.trialRev == 0 && !s.err.pending() && !s.fw.any()) {
         LittleFS.remove(SYNC_PATH);
         return true;
     }
@@ -314,6 +336,13 @@ bool syncSave(const SyncState& s) {
         e["rev"]    = s.err.rev;
         e["field"]  = (const char*)s.err.field;
         e["reason"] = (const char*)s.err.reason;
+    }
+    if (s.fw.any()) {
+        JsonObject f = doc["fw"].to<JsonObject>();
+        f["md5"]      = (const char*)s.fw.md5;
+        f["attempt"]  = s.fw.attempt;
+        f["mode"]     = s.fw.mode;
+        f["reported"] = s.fw.reported;
     }
     LittleFS.remove(STMP_PATH);
     File f = LittleFS.open(STMP_PATH, "w");

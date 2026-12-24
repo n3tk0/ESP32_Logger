@@ -302,6 +302,135 @@ private:
     bool    _answeredThisCycle = false;
 };
 
+// ---------------------------------------------------------------------------
+// When the setup access point opens by itself
+// ---------------------------------------------------------------------------
+
+/// The access point used to open after EVERY failed cycle and hold the node
+/// for five minutes: a router that was off for an hour cost an hour of
+/// measurements. Now it takes OPEN_AFTER_FAILS cycles without WiFi, and then
+/// once an hour; in between the node retries its networks. main.cpp keeps
+/// measuring while it is open.
+class PortalGate {
+public:
+    static const uint8_t  OPEN_AFTER_FAILS = 3;
+    static const uint32_t REOPEN_MS        = 60UL * 60UL * 1000UL;
+
+    /// `onTrial`: a network the collector sent is being tried (§4.7). Its
+    /// rollback is what fixes that, and it counts cycles — an open portal
+    /// would only delay it.
+    bool due(uint8_t wifiFails, bool onTrial, uint32_t nowMs) const {
+        if (onTrial || wifiFails < OPEN_AFTER_FAILS) return false;
+        return !_opened || (uint32_t)(nowMs - _closedMs) >= REOPEN_MS;   // wrap-safe
+    }
+    void closed(uint32_t nowMs) { _opened = true; _closedMs = nowMs; }
+    /// WiFi came back: the next outage starts from the beginning.
+    void reset() { _opened = false; }
+
+private:
+    bool     _opened   = false;
+    uint32_t _closedMs = 0;
+};
+
+// ---------------------------------------------------------------------------
+// A link that says it is up and carries nothing
+// ---------------------------------------------------------------------------
+
+/// WiFi.status() can go on saying WL_CONNECTED after the access point has
+/// forgotten the node, and nothing else in the loop would ever reassociate.
+/// Any HTTP status at all, a 401 included, proves the link; only silence
+/// counts here.
+class LinkWatch {
+public:
+    enum Action : uint8_t { Nothing, Reassociate, Restart };
+
+    static const uint32_t REASSOC_MS     = 15UL * 60UL * 1000UL;
+    /// A restart costs the readings held in RAM, so it comes late...
+    static const uint32_t RESTART_MS     = 24UL * 60UL * 60UL * 1000UL;
+    /// ...unless the heap is what stops the POSTs: that never heals by itself.
+    static const uint32_t LOW_RESTART_MS = 60UL * 60UL * 1000UL;
+    static const uint32_t LOW_BLOCK      = 6144;
+    /// A long interval must not turn one lost POST into "15 minutes of silence".
+    static const uint8_t  MIN_FAILS      = 3;
+
+    void answered(uint32_t nowMs) { _answerMs = _sinceMs = nowMs; _fails = 0; }
+    void silent() { if (_fails < 255) _fails++; }
+
+    Action check(bool connected, uint32_t nowMs, uint32_t maxBlock) {
+        if (_fails < MIN_FAILS) return Nothing;
+        const uint32_t quiet = nowMs - _answerMs;   // wrap-safe
+        if (quiet >= RESTART_MS) return Restart;
+        if (quiet >= LOW_RESTART_MS && maxBlock < LOW_BLOCK) return Restart;
+        if (connected && (uint32_t)(nowMs - _sinceMs) >= REASSOC_MS) {
+            _sinceMs = nowMs;
+            return Reassociate;
+        }
+        return Nothing;
+    }
+
+private:
+    uint32_t _answerMs = 0;
+    uint32_t _sinceMs  = 0;
+    uint8_t  _fails    = 0;
+};
+
+// ---------------------------------------------------------------------------
+// Crash loops
+// ---------------------------------------------------------------------------
+
+/// Kept in RTC memory, which survives a crash and a restart but not a power
+/// cut. A sensor driver that crashes the node at every boot used to leave it
+/// unreachable: it never lived long enough to take a config or an image. After
+/// SAFE_AFTER crashes in a row it starts without its sensors, with WiFi and
+/// the page.
+struct CrashGuard {
+    static const uint32_t MAGIC      = 0x4E435247;   // "NCRG"
+    static const uint32_t SAFE_AFTER = 3;
+
+    uint32_t magic = 0;
+    uint32_t crashes = 0;
+    uint32_t running = 0;   ///< 1 = started and has not restarted on purpose
+    uint32_t check = 0;
+
+    bool valid() const { return magic == MAGIC && check == ~(crashes * 2u + running); }
+    void seal() { magic = MAGIC; check = ~(crashes * 2u + running); }
+
+    /// At boot. `cold`: a power-on or the reset button. True = safe mode.
+    bool boot(bool cold) {
+        if (cold || !valid()) { crashes = 0; }
+        else if (running)     { if (crashes < 1000) crashes++; }
+        running = 1;
+        seal();
+        return crashes >= SAFE_AFTER;
+    }
+    /// It has run long enough for whatever crashed it to be something else.
+    void healthy() { crashes = 0; running = 1; seal(); }
+    /// Just before a restart on purpose.
+    void leaving() { crashes = 0; running = 0; seal(); }
+    /// Leaving safe mode to try the sensors again: one more crash brings it back.
+    void retrying() { crashes = SAFE_AFTER - 1; running = 0; seal(); }
+};
+
+// ---------------------------------------------------------------------------
+// Requests another site makes the browser send
+// ---------------------------------------------------------------------------
+
+/// The page sits behind basic auth, and a browser that is signed in to it
+/// sends the credentials with a form ANY site posts to the node's address.
+/// Such a request names its site in Origin. No Origin (curl, the deploy tool)
+/// is not a browser being used.
+static inline bool sameOrigin(const char* origin, const char* host) {
+    if (!origin || !*origin) return true;
+    if (!host || !*host) return false;
+    const char* o = origin;
+    if (strncmp(o, "http://", 7) == 0) o += 7;
+    else return false;   // the node serves no https, and "null" is nobody
+    size_t ol = strlen(o), hl = strlen(host);
+    if (ol > 3 && strcmp(o + ol - 3, ":80") == 0) ol -= 3;
+    if (hl > 3 && strcmp(host + hl - 3, ":80") == 0) hl -= 3;
+    return ol == hl && strncmp(o, host, ol) == 0;
+}
+
 /// §4.5: swap net.next into net, keeping the old network as next so a
 /// cancelled switch is survivable. Marks the config local: the collector
 /// learns of the swap from the next report.

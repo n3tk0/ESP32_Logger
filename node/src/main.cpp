@@ -24,10 +24,12 @@
 #include <WiFiUdp.h>
 #include <ArduinoJson.h>
 #include <new>
+#include <MD5Builder.h>
 
 #include "node_config.h"
 #include "NodeLog.h"
 #include "NodeStore.h"
+#include "NodeBoot.h"
 #include "NodeSync.h"
 #include "ConfigPortal.h"
 #include "Backlog.h"
@@ -61,6 +63,20 @@ static int      s_sensorsOk    = 0;
 static uint8_t  s_sensorCycles = 0;
 
 static bool     s_portalBgRunning = false;
+
+static NodeSync::PortalGate s_portalGate;
+static NodeSync::LinkWatch  s_linkWatch;
+
+/// The last three starts crashed (NodeBoot.h): no sensors this time, so that
+/// the node can still be reached and given a config or an image that works.
+static bool s_safeMode = false;
+static const uint32_t SAFE_MODE_RETRY_MS = 60UL * 60UL * 1000UL;
+
+/// This start's number, for the collector to tell a batch sent twice from a
+/// new one: `seq` counts from 0 in every boot (docs/NODE_CONFIG.md §3).
+static uint32_t s_boot = 0;
+
+static bool measureIfDue();
 
 /// §3: the full config goes with the first POST after boot (until one
 /// carrying it is answered), and with every POST while `local`.
@@ -98,6 +114,32 @@ static const char FW_MARKER[] PROGMEM = NODEFW_MARKER_TEXT("esp8266", NODE_FW_VE
 /// few hundred milliseconds, so once, at boot; "" if it could not be read,
 /// and then the POST says nothing rather than something wrong.
 static char s_fwMd5[NodeFw::MD5_CAP] = "";
+
+/// MD5 of the running sketch with the header's flash-mode byte put back to
+/// `mode` (NodeFw::Staged). ESP.getSketchMD5() cannot do that, and keeps its
+/// answer. False when the flash could not be read.
+static bool sketchMd5With(uint8_t mode, char* out, size_t cap) {
+    const size_t kBuf = 512;
+    uint8_t* buf = new (std::nothrow) uint8_t[kBuf];
+    if (!buf) return false;
+    MD5Builder md5;
+    md5.begin();
+    uint32_t left = ESP.getSketchSize(), at = 0;
+    bool ok = left > 0;
+    while (ok && left > 0) {
+        const size_t n = left < kBuf ? left : kBuf;
+        ok = ESP.flashRead(at, reinterpret_cast<uint32_t*>(buf), (n + 3) & ~3u);
+        if (at == 0) buf[NodeFw::FLASH_MODE_OFFSET] = mode;
+        if (ok) md5.add(buf, (uint16_t)n);
+        at += n;
+        left -= n;
+    }
+    delete[] buf;
+    if (!ok) return false;
+    md5.calculate();
+    nodecfg::copyStr(out, cap, md5.toString().c_str());
+    return true;
+}
 
 /// The `fw` of the latest answered ingest reply — acted on once the cycle's
 /// POSTs are done (§3), and forgotten either way.
@@ -218,6 +260,8 @@ static bool connectTo(const char* ssid, const char* pass) {
                 LOGLN(" timed out");
                 break;
             }
+            // Three attempts are a minute; the sensors do not wait for them.
+            measureIfDue();
             delay(250);
             Serial.print('.');
             yield();
@@ -236,7 +280,8 @@ static bool connectTo(const char* ssid, const char* pass) {
 
 /// Bring WiFi up: three attempts on this cycle's network — the configured
 /// one, or the collector's next one once the configured one has failed two
-/// cycles running (§4.5) — then the setup portal for PORTAL_TIMEOUT_MS.
+/// cycles running (§4.5). After three such cycles, and hourly from then on,
+/// also the setup portal for PORTAL_TIMEOUT_MS (NodeSync::PortalGate).
 static bool ensureWifi() {
     if (WiFi.status() == WL_CONNECTED) {
         // Only flag it as running if it actually started: portalStartBackground()
@@ -256,6 +301,7 @@ static bool ensureWifi() {
     if (connectTo(next ? s_cfg.net.next.ssid : s_cfg.net.ssid,
                   next ? s_cfg.net.next.pass : s_cfg.net.pass)) {
         s_linkStatus.wifiConnects++;
+        s_portalGate.reset();
         s_linkStatus.wifiUpMs = millis();
         const uint8_t a = s_link.wifiResult(true, which);
         if (a & NodeSync::LA_PROMOTE) {
@@ -273,13 +319,18 @@ static bool ensureWifi() {
     s_link.wifiResult(false, which);
     s_linkStatus.wifiFails++;
 
+    // connectTo() switched the radio off on its way out: the LAN page is
+    // started again with the next connection.
+    s_portalBgRunning = false;
+    if (!s_portalGate.due(s_link.wifiFails(), s_link.onTrial(), millis())) return false;
+
     LOGLN("[wifi] repeated failures — opening setup portal");
-    s_portalBgRunning = false; // portalRun will stop the HTTP server on exit
-    if (portalRun(s_cfg, PORTAL_TIMEOUT_MS)) {
+    if (portalRun(s_cfg, PORTAL_TIMEOUT_MS, [] { measureIfDue(); })) {
         LOGLN("[cfg] saved, restarting");
         delay(200);
-        ESP.restart();
+        nodeRestart();
     }
+    s_portalGate.closed(millis());
     // Portal timed out. Return false so the loop can carry on recording.
     return false;
 }
@@ -496,7 +547,11 @@ enum class PostResult : uint8_t {
 /// consumed; whatever it had no room for is still here and is offered again
 /// next cycle. Dropping the batch on the strength of the status line is how an
 /// outage at the collector becomes a hole in the record on the node.
-static PostResult postBatch() {
+///
+/// `withLive`: the newest measurement goes along as `live` when it is not in
+/// the batch itself. Without it a node catching up after an outage shows the
+/// dashboard values that are hours old until the queue is empty.
+static PostResult postBatch(bool withLive) {
     const int want = (s_backlog.count() < NODE_BATCH_READINGS) ? s_backlog.count()
                                                                : NODE_BATCH_READINGS;
     const uint32_t nowMs = millis();
@@ -513,6 +568,10 @@ static PostResult postBatch() {
         // Still 0: this node has no clock, so the collector stamps the batch
         // with its own and subtracts each reading's age from it.
         doc["ts"] = 0;
+
+        doc["dev"]  = ESP.getChipId();
+        doc["boot"] = s_boot;
+        doc["seq"]  = s_backlog.firstSeq();
 
         // §3. cfg_rev always; the config itself without secrets; a refusal
         // until it has been delivered once.
@@ -536,14 +595,19 @@ static PostResult postBatch() {
         }
 
         JsonArray readings = doc["readings"].to<JsonArray>();
-        for (int i = 0; i < want; i++) {
-            const NodeBacklog::Entry& p = s_backlog.at(i);
-            JsonObject o = readings.add<JsonObject>();
+        const auto add = [nowMs](JsonArray to, const NodeBacklog::Entry& p) {
+            JsonObject o = to.add<JsonObject>();
             o["metric"] = p.metric;
             o["value"]  = p.value;
             o["unit"]   = p.unit;
             const uint32_t age = NodeBacklog::ageSeconds(nowMs, p.ms);
             if (age > 0) o["dt_s"] = age;
+        };
+        for (int i = 0; i < want; i++) add(readings, s_backlog.at(i));
+        if (withLive && want < s_backlog.count()) {
+            JsonArray live = doc["live"].to<JsonArray>();
+            for (int i = s_backlog.newestFrom(); i < s_backlog.count(); i++)
+                add(live, s_backlog.at(i));
         }
 
         // TRIMMED TO FIT, BECAUSE A 413 HERE WOULD DEADLOCK THE QUEUE.
@@ -592,6 +656,10 @@ static PostResult postBatch() {
 
     const int code = http.POST(body);
     s_linkStatus.lastCode = (int16_t)code;
+    // Any status, a 401 included: the link carries. What only a silent link
+    // needs is a new association (NodeSync::LinkWatch).
+    if (code > 0) s_linkWatch.answered(millis());
+    else          s_linkWatch.silent();
     body = String();   // the request is gone; give its ~3.8 KB back before the reply
     const String reply = (code > 0) ? http.getString() : String();
     http.end();
@@ -628,6 +696,11 @@ static PostResult postBatch() {
         syncSave(s_sync);
     }
     s_fwReport.delivered(fwTok);
+    if (fwTok && s_sync.fw.any() && !s_sync.fw.reported &&
+        s_fwReport.failed(s_sync.fw.md5, s_sync.fw.attempt)) {
+        s_sync.fw.reported = true;   // not again after every restart
+        syncSave(s_sync);
+    }
 
     // ── What the collector says it did, and what this node does about it ────
     //
@@ -704,8 +777,17 @@ static PostResult postBatch() {
         return PostResult::Held;    // it is full; the next batch would only be refused
     }
 
-    LOGF("[post] %d readings taken (%d still held)\n",
-                  accepted, s_backlog.count());
+    // One line an hour while nothing is wrong. A line per POST filled the
+    // 1.5 KB ring /api/log serves in five minutes, and whatever explained the
+    // problem was gone before anybody opened the page.
+    static uint32_t s_loggedMs = 0, s_quietPosts = 0;
+    s_quietPosts++;
+    if (s_backlog.count() > 0 || s_loggedMs == 0 || millis() - s_loggedMs >= 3600000UL) {
+        LOGF("[post] ok: %d readings taken, %d still held (%u posts since the last line)\n",
+                      accepted, s_backlog.count(), (unsigned)s_quietPosts);
+        s_loggedMs = millis() | 1u;
+        s_quietPosts = 0;
+    }
     return PostResult::Delivered;
 }
 
@@ -739,7 +821,7 @@ static void collectReading() {
 /// honest age — when the link was down.
 static bool flushBacklog(int maxBatches) {
     // Nothing queued still gets one POST: the config exchange rides on it.
-    if (s_backlog.count() == 0) return postBatch() != PostResult::Failed;
+    if (s_backlog.count() == 0) return postBatch(false) != PostResult::Failed;
 
     // Several batches, so a node coming back from an outage catches up faster
     // than it accumulates — but a bounded number, so a reconnection is not a
@@ -748,7 +830,7 @@ static bool flushBacklog(int maxBatches) {
     // the next, and the point is to wait, not to hammer.
     bool answered = false;
     for (int b = 0; b < maxBatches && s_backlog.count() > 0; b++) {
-        const PostResult r = postBatch();
+        const PostResult r = postBatch(b == 0);
         if (r != PostResult::Failed) answered = true;
         if (r != PostResult::Delivered) break;
         yield();
@@ -773,7 +855,7 @@ static void rollBack() {
     LOGF("[cfg] rev %u rolled back: no collector on the new settings; restarting\n",
                   (unsigned)rev);
     delay(200);
-    ESP.restart();
+    nodeRestart();
 }
 
 /// The backlog is RAM and does not survive a restart, so hand over what the
@@ -790,7 +872,7 @@ static void restartForConfig() {
     flushBeforeRestart();
     LOGLN("[cfg] restarting to apply the collector's config");
     delay(200);
-    ESP.restart();
+    nodeRestart();
 }
 
 // ---------------------------------------------------------------------------
@@ -897,7 +979,18 @@ static bool downloadFw(const NodeFw::Offer& o, char* reason, size_t cap) {
     delete[] buf;
     http.end();
 
+    // Written down BEFORE finish(): from there on the next restart, whatever
+    // causes it, runs the image. No record, no update — it is what stops a
+    // sketch that does not hash to the offer from being fetched for ever.
+    if (!err) {
+        s_sync.fw.set(o.md5, o.attempt, fl.modeByte());
+        if (!syncSave(s_sync)) err = "write_failed";
+    }
     if (!err && !fl.finish()) err = fl.error();
+    if (err && s_sync.fw.any()) {
+        s_sync.fw.clear();
+        syncSave(s_sync);
+    }
     if (err) {
         LOGF("[fw] failed after %u of %u bytes: %s %s\n", (unsigned)got, (unsigned)o.size,
              err, fl.detail());
@@ -940,14 +1033,46 @@ static void runFwOffer() {
     flushBeforeRestart();
     LOGLN("[fw] restarting into the new firmware");
     delay(200);
-    ESP.restart();
+    nodeRestart();
 }
 
 // ---------------------------------------------------------------------------
+/// What became of the image staged before the last restart.
+static void judgeStagedFw() {
+    NodeFw::Staged& st = s_sync.fw;
+    char asSent[NodeFw::MD5_CAP] = "";
+    if (st.any() && s_fwMd5[0] && !NodeFw::sameMd5(st.md5, s_fwMd5))
+        sketchMd5With(st.mode, asSent, sizeof(asSent));
+    switch (NodeFw::judgeStaged(st, s_fwMd5, asSent)) {
+        case NodeFw::StagedVerdict::Nothing:
+            return;
+        case NodeFw::StagedVerdict::Running:
+            LOGLN("[fw] the new firmware is running");
+            st.clear();
+            syncSave(s_sync);
+            return;
+        case NodeFw::StagedVerdict::Patched:
+            // The record stays: the next boot has to recognise it as well.
+            LOGLN("[fw] the new firmware is running (its flash-mode byte was "
+                  "changed for this board)");
+            nodecfg::copyStr(s_fwMd5, sizeof(s_fwMd5), st.md5);
+            return;
+        case NodeFw::StagedVerdict::Lost:
+            LOGLN("[fw] the update did not start; not trying that one again");
+            if (st.reported) s_fwReport.recall(st.md5, st.attempt, "not_applied");
+            else             s_fwReport.fail(st.md5, st.attempt, "not_applied");
+            return;
+    }
+}
+
 void setup() {
     Serial.begin(115200);
     delay(200);
     LOGLN("\n\nESP32_Logger sensor node " NODE_FW_VERSION);
+    s_safeMode = nodeBootBegin();
+    s_linkStatus.safeMode = s_safeMode;
+    if (s_safeMode) LOGLN("[boot] three crashes in a row: starting without the sensors");
+    do { s_boot = ESP.random(); } while (s_boot == 0);
     // The marker, printed: this reference is what keeps it in the image.
     Serial.println(FPSTR(FW_MARKER));
     nodecfg::copyStr(s_fwMd5, sizeof(s_fwMd5), ESP.getSketchMD5().c_str());
@@ -958,6 +1083,7 @@ void setup() {
 
     storeLoad(s_cfg);
     syncLoad(s_sync);
+    judgeStagedFw();
     if (s_sync.trialRev && s_sync.trialRev != s_cfg.rev) {
         // Written just before a config save that never happened (a reset
         // between the two): the config on flash is not the one on trial.
@@ -997,7 +1123,7 @@ void setup() {
         else             LOGLN("[portal] no usable config");
         if (portalRun(s_cfg, 0)) {
             delay(200);
-            ESP.restart();
+            nodeRestart();
         }
     }
 
@@ -1006,29 +1132,25 @@ void setup() {
                   (unsigned)s_cfg.interval_s, (unsigned)s_cfg.rev,
                   s_cfg.local ? ", local" : "");
 
-    s_sensorsOk = nodeSensorsBegin(s_cfg);
-    LOGF("sensors: %s\n", nodeSensorsDescribe());
-    ensureWifi();
+    if (!s_safeMode) {
+        s_sensorsOk = nodeSensorsBegin(s_cfg);
+        LOGF("sensors: %s\n", nodeSensorsDescribe());
+    }
+    // WiFi is loop()'s: it measures first.
 }
 
-void loop() {
-    // For /api/diag, which cannot see the queue itself.
-    s_linkStatus.backlog        = (uint16_t)s_backlog.count();
-    s_linkStatus.backlogCap     = (uint16_t)NodeBacklog::CAPACITY;
-    s_linkStatus.backlogDropped = s_backlog.dropped();
-
-    if (s_portalBgRunning) {
-        portalHandleClient();
-    }
-
+/// One measurement, when the interval says so: probe what is missing, read, and
+/// queue. False when it was not time yet. Called from loop(), and from every
+/// place that keeps loop() waiting for the network — connecting, and the setup
+/// portal.
+static bool measureIfDue() {
     const uint32_t now = millis();
 
     // Unsigned subtraction, so the ~49-day millis() wrap is a non-event.
     const uint32_t periodMs = (uint32_t)s_cfg.interval_s * 1000UL;
     if (s_postedOnce && (now - s_lastPost) < periodMs) {
-        nodeSensorsIdle(s_cfg, s_tick, periodMs - (now - s_lastPost));
-        delay(50);
-        return;
+        if (!s_safeMode) nodeSensorsIdle(s_cfg, s_tick, periodMs - (now - s_lastPost));
+        return false;
     }
     s_lastPost   = now;
     s_postedOnce = true;
@@ -1049,12 +1171,13 @@ void loop() {
     // first and unconditionally; the network follows and is likewise not
     // conditional on the sensor.
     //
-    // With every entry down it runs each cycle. With only some down (a DS18B20
-    // plugged in after boot beside a working BME280) it runs every
+    // With every entry down the probe runs each cycle. With only some down (a
+    // DS18B20 plugged in after boot beside a working BME280) it runs every
     // SENSOR_RETRY_CYCLES: nodeSensorsBegin() skips the entries that already
     // answered, so a retry costs only the missing ones' probes.
+    if (s_safeMode) { s_tick++; return true; }
     if (!nodeSensorsReady() ||
-        (s_sensorsOk < (int)s_cfg.sensor_count && ++s_sensorCycles >= SENSOR_RETRY_CYCLES)) {
+        (nodeSensorsUp() < (int)s_cfg.sensor_count && ++s_sensorCycles >= SENSOR_RETRY_CYCLES)) {
         s_sensorCycles = 0;
         const int was = s_sensorsOk;
         s_sensorsOk = nodeSensorsBegin(s_cfg);
@@ -1066,6 +1189,30 @@ void loop() {
     // not be the one cycle whose reading was never taken.
     if (nodeSensorsReady()) collectReading();
     s_tick++;
+    return true;
+}
+
+void loop() {
+    // For /api/diag, which cannot see the queue itself.
+    s_linkStatus.backlog        = (uint16_t)s_backlog.count();
+    s_linkStatus.backlogCap     = (uint16_t)NodeBacklog::CAPACITY;
+    s_linkStatus.backlogDropped = s_backlog.dropped();
+
+    if (s_portalBgRunning) {
+        portalHandleClient();
+    }
+
+    nodeBootTick();
+    if (s_safeMode && millis() >= SAFE_MODE_RETRY_MS) {
+        LOGLN("[boot] trying the sensors again");
+        delay(200);
+        nodeRestartWithSensors();
+    }
+
+    if (!measureIfDue()) {
+        delay(50);
+        return;
+    }
 
     // An offer is only ever the one this cycle's replies carried.
     s_fwOffer.present = false;
@@ -1077,4 +1224,20 @@ void loop() {
     // restart comes first, and the collector offers the image again to the
     // node that comes back (the target is still `sending`).
     if (s_fwOffer.present) runFwOffer();
+
+    switch (s_linkWatch.check(WiFi.status() == WL_CONNECTED, millis(),
+                              ESP.getMaxFreeBlockSize())) {
+        case NodeSync::LinkWatch::Nothing:
+            break;
+        case NodeSync::LinkWatch::Reassociate:
+            LOGLN("[wifi] connected, but nothing has answered for 15 minutes; reconnecting");
+            WiFi.disconnect();
+            s_portalBgRunning = false;
+            break;
+        case NodeSync::LinkWatch::Restart:
+            LOGLN("[wifi] nothing has answered for too long; restarting");
+            delay(200);
+            nodeRestart();
+            break;
+    }
 }

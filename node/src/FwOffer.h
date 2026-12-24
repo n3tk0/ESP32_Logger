@@ -111,6 +111,12 @@ public:
         _pending = _seq;
     }
 
+    /// As fail(), for one the collector has already heard about.
+    void recall(const char* md5, uint32_t attempt, const char* reason) {
+        fail(md5, attempt, reason);
+        _pending = 0;
+    }
+
     bool failed(const char* md5, uint32_t attempt) const {
         return _failed && attempt == _attempt && sameMd5(md5, _md5);
     }
@@ -137,6 +143,49 @@ private:
     uint16_t _seq     = 0;
     uint16_t _pending = 0;
 };
+
+/// The image this node staged and restarted into, kept in /sync.json. Without
+/// it a node whose new sketch does not hash to the offered MD5 took the same
+/// offer again after every restart, for ever: erase, write, restart, repeat.
+///
+/// And there is a boring reason for it not to match: Updater.cpp rewrites the
+/// flash-mode byte of the image header (offset 2) when the .bin was built for
+/// another mode than the board's. The sketch is then the offered image with
+/// one byte changed. `mode` is that byte as the collector sent it, so the boot
+/// can hash the sketch as it was sent and recognise it.
+struct Staged {
+    char     md5[MD5_CAP] = "";   ///< "" = nothing staged
+    uint32_t attempt  = 0;
+    uint8_t  mode     = 0;
+    bool     reported = false;    ///< its failure has reached the collector
+
+    bool any() const { return md5[0] != '\0'; }
+    void set(const char* m, uint32_t a, uint8_t modeByte) {
+        nodecfg::copyStr(md5, sizeof(md5), m);
+        attempt = a;
+        mode = modeByte;
+        reported = false;
+    }
+    void clear() { *this = Staged(); }
+};
+static const uint32_t FLASH_MODE_OFFSET = 2;
+
+enum class StagedVerdict : uint8_t {
+    Nothing,   ///< nothing was staged
+    Running,   ///< this is that image, byte for byte: forget the record
+    Patched,   ///< this is that image with the core's mode byte: report its MD5
+    Lost,      ///< it never started: a failure, and not to be tried again
+};
+
+/// At boot. `asSentMd5`: the MD5 of the running sketch with `mode` put back,
+/// or "" when it could not be read.
+static inline StagedVerdict judgeStaged(const Staged& s, const char* runningMd5,
+                                        const char* asSentMd5) {
+    if (!s.any()) return StagedVerdict::Nothing;
+    if (sameMd5(s.md5, runningMd5)) return StagedVerdict::Running;
+    if (asSentMd5 && *asSentMd5 && sameMd5(s.md5, asSentMd5)) return StagedVerdict::Patched;
+    return StagedVerdict::Lost;
+}
 
 /// What to do with the reply's `fw`, given the MD5 of the sketch this node
 /// runs and what has failed since boot.
