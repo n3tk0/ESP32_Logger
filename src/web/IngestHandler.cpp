@@ -47,7 +47,15 @@ String* accumulateBody(AsyncWebServerRequest* req, const uint8_t* data, size_t l
             delete static_cast<String*>(req->_tempObject);
             req->_tempObject = nullptr;
         });
-        static_cast<String*>(req->_tempObject)->reserve(total);
+        // Room for the whole body now: a concat() that finds none leaves its
+        // segment out, and the caller would act on the rest.
+        if (!static_cast<String*>(req->_tempObject)->reserve(total)) {
+            delete static_cast<String*>(req->_tempObject);
+            req->_tempObject = nullptr;   // the later segments see null
+            req->send(500, "application/json",
+                      "{\"ok\":false,\"error\":\"out of memory\"}");
+            return nullptr;
+        }
     }
 
     String* buf = static_cast<String*>(req->_tempObject);

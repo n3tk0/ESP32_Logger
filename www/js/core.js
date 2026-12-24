@@ -505,6 +505,7 @@ var LEGAL_POPUP_IDS = ["restartPopup", "popup", "movePopup", "sensorPopup"];
 function showPopup(id) {
   if (LEGAL_POPUP_IDS.indexOf(id) === -1) { console.warn("showPopup: unknown id", id); return; }
   var el = document.getElementById(id); if (!el) return;
+  if (id === "restartPopup" && !_rWaiting) restartAsk();
   el.style.display = "flex";
   // Move focus into the dialog (WCAG 2.4.3) — first field, else first button.
   var f = el.querySelector("input:not([type=hidden]), select, textarea") ||
@@ -1994,12 +1995,26 @@ function restartDevice(url) {
 // reloaded, which on a device that takes longer opened a dead page.
 // `before` is the boot count from before the restart, `net` true when the
 // network settings were what changed, so that the address may have too.
-var _rWait = 0;
-function restartWaitStop() { _rWait++; }
+var _rWait = 0, _rWaiting = false;
+function restartWaitStop() { _rWait++; _rWaiting = false; }
+// The dialog back to its question: a refused restart, or one the device never
+// came back from, leaves it on the progress view.
+function restartAsk() {
+  document.getElementById("rPopButtons").style.display = "flex";
+  document.getElementById("rPopProgress").style.display = "none";
+  var again = document.getElementById("rPopAgain");
+  if (again) again.remove();
+  var icon = document.getElementById("rPopIcon");
+  if (icon && window.Icons) icon.innerHTML = Icons.svg("refresh-cw");
+  setEl("rPopTitle", coreT("chrome.restartTitle"));
+  setEl("rPopMsg", coreT("chrome.restartMsg"));
+}
 function restartWait(before, net) {
   var me = ++_rWait, t0 = Date.now(), wentDown = false;
   var pop = document.getElementById("restartPopup");
   if (!pop) return;
+  _rWaiting = true;
+  restartAsk();
   pop.style.display = "flex";
   document.getElementById("rPopButtons").style.display = "none";
   document.getElementById("rPopProgress").style.display = "block";
@@ -2022,17 +2037,19 @@ function restartWait(before, net) {
         sec = (Date.now() - t0) / 1000;
         // A new boot count is the proof. Without one: it was gone and is
         // back, or it has answered all along well past any restart delay.
-        if (d && ((before !== undefined && d.boot !== before) || wentDown || sec > 25)) {
+        if (d && ((before !== undefined && d.boot !== undefined && d.boot !== before) || wentDown || sec > 25)) {
           if (bar) bar.style.width = "100%";
           location.reload();
           return;
         }
         if (sec < RESTART_WAIT_S) { setTimeout(poll, 1500); return; }
+        _rWaiting = false;
         setEl("rPopTitle", coreT("chrome.restartNoAnswer"));
         msg.textContent = coreT(net ? "chrome.restartGoneNet" : "chrome.restartGone");
         document.getElementById("rPopProgress").style.display = "none";
         var again = document.createElement("button");
         again.type = "button";
+        again.id = "rPopAgain";
         again.className = "btn primary";
         again.textContent = coreT("common.tryAgain");
         again.addEventListener("click", function () { again.remove(); restartWait(before, net); });

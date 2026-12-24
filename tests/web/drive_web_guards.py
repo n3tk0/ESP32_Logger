@@ -238,6 +238,23 @@ with sync_playwright() as pw:
     pg.wait_for_timeout(300)
     check(pg.locator("#list .empty-state").count() == 0 and pg.locator('#list [data-click="filesRender"]').count() == 1,
           "Files: a failed list is not an empty folder")
+    del dev.over["/api/filelist"]
+    pg.click('#list [data-click="filesRender"]')
+    pg.wait_for_timeout(300)
+    check(pg.locator("#list .ftable").count() == 1, "Files: Try again reads it")
+
+    def slow_internal(_rq, q):
+        if q["storage"][0] == "internal":
+            time.sleep(0.8)
+            return 500, {"ok": False, "error": "late"}
+        return 200, {"files": [], "used": 1, "total": 2, "percent": 50}
+    pg.evaluate("filesSetStorage('sdcard')")
+    pg.wait_for_timeout(300)
+    dev.over["/api/filelist"] = slow_internal
+    pg.evaluate("filesSetStorage('internal'); filesSetStorage('sdcard')")
+    pg.wait_for_timeout(1500)
+    check(pg.locator("#list .empty-state").count() == 1 and pg.locator("#list .text-danger").count() == 0,
+          "Files: a late failure of the other storage does not replace the list")
     pg.close()
 
     # ── Nodes ───────────────────────────────────────────────────────────────
@@ -369,6 +386,24 @@ with sync_playwright() as pw:
     check(away["n"] >= 3, "it reloads once a new boot answers")
     pg.close()
 
+    pg, dev = opened("sensors")
+    dev.over["/restart"] = (429, {"ok": False})
+    pg.evaluate("showPopup('restartPopup')")
+    asks = pg.locator("#restartPopup").inner_text()
+    pg.evaluate("confirmRestart()")
+    pg.wait_for_timeout(500)
+    check(not pg.locator("#restartPopup").is_visible() and "429" in pg.locator("#toastContainer").inner_text(),
+          "a refused restart says so")
+    pg.evaluate("showPopup('restartPopup')")
+    check(pg.locator("#restartPopup").inner_text() == asks and pg.locator("#rPopButtons button").first.is_visible()
+          and not pg.locator("#rPopProgress").is_visible(), "and the dialog asks again the next time")
+    dev.over["/restart"] = (200, {"ok": True})
+    dev.over["/api/status"] = (200, {"ok": False, "error": "busy"})
+    pg.evaluate("window.__same = 1; confirmRestart()")
+    pg.wait_for_timeout(4500)
+    check(pg.evaluate("window.__same") == 1, "an answer without a boot count is not a new boot")
+    pg.close()
+
     # ── Alerts ──────────────────────────────────────────────────────────────
     print("alerts")
     pg, dev = opened("overview")
@@ -423,6 +458,27 @@ with sync_playwright() as pw:
     pg, dev = opened("sensors", dev, init="var si=setInterval;window.setInterval=function(f,t){return si(f,t===30000?300:t)}")
     pg.wait_for_timeout(1200)
     check(not dev.gets("/api/alerts/toasts"), "with no rule nothing is polled")
+    pg.close()
+    dev = Device()
+    dev.over["/api/alerts"] = (503, {"ok": False, "error": "busy"})
+    pg, dev = opened("sensors", dev, init="var si=setInterval;window.setInterval=function(f,t){return si(f,t===30000?500:t)}")
+    check(not pg.locator("#topbar-alert-badge").is_visible(), "a busy device: no bell count yet")
+    del dev.over["/api/alerts"]
+    pg.wait_for_timeout(1500)
+    check(pg.locator("#topbar-alert-badge").inner_text() == "1", "and the bell comes back by itself")
+    pg.close()
+    dev = Device()
+    pg, dev = opened("alerts", dev)
+
+    def slow_sensors(_rq, _q):
+        time.sleep(0.6)
+        return 200, SENSORS
+    dev.over["/api/sensors"] = slow_sensors
+    pg.wait_for_timeout(5200)                # past the page's own cache of the list
+    pg.evaluate("document.querySelector('.alert-rule[data-id=r1] [data-click=alEditRule]').click()")
+    early = disabled(pg, "#rule-save")
+    pg.wait_for_timeout(1200)
+    check(early and not disabled(pg, "#rule-save"), "a rule cannot be saved before the sensor list is in")
     pg.close()
 
     check(not errors, "no page errors (%s)" % errors[:3])

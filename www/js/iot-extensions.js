@@ -1566,6 +1566,9 @@
       document.getElementById("rule-act-mqtt").checked = (rule.actions || []).indexOf("mqtt") !== -1;
     }
     document.getElementById("rule-name").focus();
+    // Off until the sensor list is in: before that a rule has no sensor yet.
+    var saveBtn = document.getElementById("rule-save");
+    saveBtn.disabled = true;
     getSensors().then(function (d) {
       sensorsCache = (d && d.sensors) || [];
       sensorSel.innerHTML = '<option value="">' + esc(ieT("iotExt.sensorPlaceholder")) + '</option>' + sensorsCache.map(function (s) {
@@ -1575,10 +1578,10 @@
     }).catch(function () {
       sensorSel.innerHTML = '<option value="">' + esc(ieT("iotExt.sensorsFailedToLoad")) + '</option>';
       keepSensor();
-    });
+    }).then(function () { saveBtn.disabled = false; });
     sensorSel.addEventListener("change", function () { fillMetrics(); });
 
-    document.getElementById("rule-save").addEventListener("click", _ruleModalSave);
+    saveBtn.addEventListener("click", _ruleModalSave);
   }
 
   function _ruleModalSave() {
@@ -1739,7 +1742,10 @@
     if (!_alertPollTimer) _alertPollTimer = setInterval(_alertPoll, ALERT_POLL_MS);
   }
   function _alertPoll() {
-    if (document.hidden || root.dataset.mode === "legacy" || !_alertsData) return;
+    if (document.hidden || root.dataset.mode === "legacy") return;
+    // The first read failed (a busy device answers 503): ask again, or the
+    // bell and the notices would stay off until the page is reloaded.
+    if (!_alertsData) { _loadAlertsData(true); return; }
     var live = (_alertsData.rules || []).filter(function (r) { return r && r.enabled; });
     var wants = live.some(function (r) { return (r.actions || []).indexOf("toast") !== -1; });
     var old = Date.now() - _alertsAt > 2 * ALERT_POLL_MS - 1000;

@@ -877,6 +877,7 @@ function filesRender() {
       if (window.Icons && Icons.swap) Icons.swap(list);
     })
     .catch(function (e) {
+      if (askedFor !== currentFilesStorage + ":" + currentFilesDir) return;   // moved on since
       var list = document.getElementById("list");
       if (list) {
         list.style.opacity = "1";
@@ -1300,6 +1301,7 @@ function liveBtn(id, pressed, txtOn, txtOff, clsOn, clsOff) {
 // Enrol markup-reachable handlers (data-click / data-change / data-input /
 // data-submit).  See core.js::Handlers for why the whitelist exists.
 registerHandlers({
+  filesRender: function () { filesRender(); },
   dbRangeChange: dbRangeChange,
   dbRefreshNow: dbRefreshNow,
   dbLoadData: dbLoadData,
