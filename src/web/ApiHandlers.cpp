@@ -2174,8 +2174,9 @@ void registerApiRoutes(AsyncWebServer& server) {
     server.on("/api/data",              HTTP_GET,  handleApiData);
     server.on("/api/sparks",            HTTP_GET,  handleApiSparks);
     server.on("/api/latest",            HTTP_GET,  handleApiLatest);
-    server.on("/api/sensors",           HTTP_GET,  handleApiSensors);
+    // Longer path first: "/api/sensors" also matches "/api/sensors/…".
     server.on("/api/sensors/read_now",  HTTP_GET,  handleApiSensorReadNow);
+    server.on("/api/sensors",           HTTP_GET,  handleApiSensors);
     server.on("/api/diag",              HTTP_GET,  handleApiDiag);
     server.on("/api/log",               HTTP_GET,  handleApiLog);
     server.on("/api/backup",            HTTP_GET,  handleApiBackup);
@@ -2374,25 +2375,28 @@ void registerApiRoutes(AsyncWebServer& server) {
     server.on("/api/modules", HTTP_GET, handleApiModulesIndex);
 
     // Alert engine endpoints (4.2 — new IoT features)
-    server.on("/api/alerts",        HTTP_GET,  handleApiAlertsGet);
+    // The longer paths go first, as above: "/api/alerts" also matches
+    // "/api/alerts/…", so it would answer the toasts with the rules and take a
+    // snooze for a new rule list. tools/check_route_order.py holds this.
     server.on("/api/alerts/toasts", HTTP_GET,  handleApiAlertsToasts);
+    server.on("/api/alerts",        HTTP_GET,  handleApiAlertsGet);
     server.on("/api/i2c_scan",      HTTP_POST, handleApiI2cScan);
 
     // POST /api/alerts — whole-document replace; POST /api/alerts/snooze.
     // Accumulated: eight rules are more than one TCP segment, and taking only
     // a body that came in one piece meant the last ones could not be saved.
-    server.on("/api/alerts", HTTP_POST, answeredInBody, nullptr,
-        [](AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
-            String* buf = accumulateBody(r, data, len, index, total, API_MAX_BODY);
-            if (!buf) return;
-            handleApiAlertsSave(r, (uint8_t*)buf->c_str(), buf->length());
-            delete buf;
-        });
     server.on("/api/alerts/snooze", HTTP_POST, answeredInBody, nullptr,
         [](AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
             String* buf = accumulateBody(r, data, len, index, total, API_MAX_BODY);
             if (!buf) return;
             handleApiAlertsSnooze(r, (uint8_t*)buf->c_str(), buf->length());
+            delete buf;
+        });
+    server.on("/api/alerts", HTTP_POST, answeredInBody, nullptr,
+        [](AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
+            String* buf = accumulateBody(r, data, len, index, total, API_MAX_BODY);
+            if (!buf) return;
+            handleApiAlertsSave(r, (uint8_t*)buf->c_str(), buf->length());
             delete buf;
         });
 }

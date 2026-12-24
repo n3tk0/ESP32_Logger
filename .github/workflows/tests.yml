@@ -41,6 +41,7 @@ on:
       - 'tools/check_kindle_parity.py'
       - 'tools/check_kindle_icons.py'
       - 'tools/check_body_handlers.py'
+      - 'tools/check_route_order.py'
       - 'tools/check_fs_mutex.py'
       - 'tools/check_rtc_mutex.py'
       - 'tools/check_sse_lock.py'
@@ -90,6 +91,7 @@ on:
       - 'tools/check_kindle_parity.py'
       - 'tools/check_kindle_icons.py'
       - 'tools/check_body_handlers.py'
+      - 'tools/check_route_order.py'
       - 'tools/check_fs_mutex.py'
       - 'tools/check_rtc_mutex.py'
       - 'tools/check_sse_lock.py'
@@ -802,6 +804,12 @@ jobs:
         # raise was for, silently. /api/ingest went to 4 KB for buffered node
         # batches and every batch large enough to need it was answered 413.
         run: python3 tools/check_body_handlers.py
+
+      - name: Longer web routes come first
+        # A plain route also matches "<path>/…" and the first match wins.
+        # POST /api/alerts/snooze reached the handler of /api/alerts, which
+        # took it for a new rule list and deleted every rule.
+        run: python3 tools/check_route_order.py
 
       - name: Char-array members go into JSON copied
         # ArduinoJson 7.3+ keeps only a pointer to a const char[N] (it takes

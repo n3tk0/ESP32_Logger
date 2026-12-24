@@ -374,6 +374,9 @@ bool AlertEngine::fromJson(const uint8_t* body, size_t len) {
     DeserializationError err = deserializeJson(doc,
                                                (const char*)body, len);
     if (err) return false;
+    // A body without the list is not an empty list: taking it for one would
+    // delete every rule. {"rules":[]} still clears them.
+    if (!doc["rules"].is<JsonArray>()) return false;
 
     if (!_mutex) return false;
     if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) return false;
