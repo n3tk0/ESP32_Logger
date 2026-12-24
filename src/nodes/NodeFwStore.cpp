@@ -304,6 +304,18 @@ bool nodeFwCommit(const NodeFwMeta& u) {
 // WiFi node — §3
 // ============================================================================
 
+void nodeFwRenamed(const char* from, const char* to) {
+    char a[ncr::KEY_CAP], b[ncr::KEY_CAP];
+    ncr::formatKey(a, false, from, 0);
+    ncr::formatKey(b, false, to, 0);
+    NF_LOCK(2000, );
+    Target* t = findT(a);
+    if (!t) return;
+    if (findT(b)) t->key[0] = '\0';       // chosen under both: one is enough
+    else          snprintf(t->key, sizeof(t->key), "%s", b);
+    saveRollout();
+}
+
 void nodeFwIngest(const char* node, JsonObjectConst body, JsonObject reply) {
     if (!ncr::validName(node)) return;
     char key[ncr::KEY_CAP];

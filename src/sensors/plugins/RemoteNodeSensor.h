@@ -50,6 +50,7 @@
 
 class RemoteNodeSensor : public ISensor {
 public:
+    ~RemoteNodeSensor() override;
     bool init(JsonObjectConst config) override;
     bool read(SensorReading& out) override;
     int  readAll(SensorReading* out, int maxOut) override;
@@ -59,6 +60,10 @@ public:
     /// /api/sensors/read_now, where history handed back would be shown once
     /// and never stored.
     int  readLatest(SensorReading* out, int maxOut);
+
+    /// The node was renamed: listen for `node` from now on, with the
+    /// corrections and the iaq baseline kept. Caller holds configMutex.
+    void follow(const char* node);
 
     const char* getType() const override { return "remote"; }
     const char* getName() const override { return "Remote node"; }

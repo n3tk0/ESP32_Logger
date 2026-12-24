@@ -411,6 +411,33 @@ static void test_put_historical_ex_says_what_happened() {
     CHECK(ri.putHistoricalEx("out", "t", 99.0f, "C", T0 + 99) == RemoteIngest::HistPut::Shed);
 }
 
+static void test_a_node_nobody_listens_for_cannot_fill_the_queue() {
+    RemoteIngest& ri = fresh();
+    ri.listen("good");
+    CHECK(ri.isHeard("good"));
+    CHECK(!ri.isHeard("orphan"));
+    CHECK_EQ(ri.historyRoomFor("orphan"), 0);
+    const int share = ri.historyRoomFor("good");
+    CHECK(share > 0);
+    CHECK(share < ri.historyRoom());                     // one node never takes it all
+    for (int i = 0; i < share; i++)
+        CHECK(ri.putHistorical("good", "temperature", (float)i, "C", 1766500000u + i));
+    CHECK_EQ(ri.historyRoomFor("good"), 0);
+    ri.listen("other");
+    CHECK(ri.historyRoomFor("other") > 0);
+    ri.unlisten("good");
+    CHECK(!ri.isHeard("good"));
+}
+
+static void test_a_renamed_node_keeps_what_was_queued() {
+    RemoteIngest& ri = fresh();
+    CHECK(ri.putHistorical("old", "temperature", 1.0f, "C", 1766500000u));
+    ri.renameNode("old", "new");
+    SensorReading out[4];
+    CHECK_EQ(ri.drainHistory("old", out, 4), 0);
+    CHECK_EQ(ri.drainHistory("new", out, 4), 1);
+}
+
 int main() {
     RUN(test_put_overwrites);
     RUN(test_history_keeps_every_reading);
@@ -431,5 +458,7 @@ int main() {
     RUN(test_history_with_no_free_slot_is_refused);
     RUN(test_long_names_keep_one_slot);
     RUN(test_put_historical_ex_says_what_happened);
+    RUN(test_a_node_nobody_listens_for_cannot_fill_the_queue);
+    RUN(test_a_renamed_node_keeps_what_was_queued);
     return SUMMARY();
 }

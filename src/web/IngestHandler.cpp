@@ -78,7 +78,7 @@ static void handleIngestPayload(AsyncWebServerRequest* req,
                   "{\"ok\":false,\"error\":\"bad or missing ingest token\"}");
         return;
     }
-    if (rateLimit429(req)) return;
+    if (rateLimit429(req, RateLane::Nodes)) return;
 
     JsonDocument body;
     if (deserializeJson(body, (const char*)data, len)) {
@@ -216,7 +216,19 @@ static void handleIngestPayload(AsyncWebServerRequest* req,
     // per reading would narrow that window without closing it — the value can
     // go stale between the read and the put either way — and would pay
     // forty-eight spinlock takes for the privilege.
-    int room = remoteIngest.historyRoom();
+    //
+    // FOR THIS NODE, not for the queue: zero when no `remote` sensor drains
+    // it. Its backlog then stays where it is, in the node, and is delivered
+    // once a sensor is added — and it never takes a place from a node that
+    // has one.
+    int room = remoteIngest.historyRoomFor(node);
+
+    // Readings this batch repeats because the answer to the last one was
+    // lost: consumed already, so counted into the prefix and skipped.
+    static IngestBatch::SeenPrefix s_seen;      // the async web task's alone
+    const uint32_t boot   = body["boot"] | 0UL;
+    const uint32_t seq    = body["seq"]  | 0UL;
+    const int      repeat = s_seen.already(boot, seq, (int)readings.size());
 
     // ── The current values first, and outside the prefix rule entirely ──────
     //
@@ -265,9 +277,23 @@ static void handleIngestPayload(AsyncWebServerRequest* req,
         }
     }
 
+    // `live`: a node with more waiting than one batch carries sends its newest
+    // values beside the batch, because a batch is the OLDEST readings and
+    // hours may pass before it reaches them. Mailbox only — the node keeps
+    // them queued and they arrive in their turn.
+    for (JsonObjectConst r : body["live"].as<JsonArrayConst>()) {
+        const char*    metric = r["metric"] | "";
+        const uint32_t age    = IngestBatch::clampAge(r["dt_s"] | 0UL);
+        if (*metric == '\0' || !r["value"].is<float>() || !IngestBatch::isLive(true, age)) continue;
+        if (remoteIngest.put(node, metric, r["value"].as<float>(), r["unit"] | "",
+                             (canBackfill && base > age) ? base - age : ts))
+            stored++;
+    }
+
     int idx = -1;
     for (JsonObjectConst r : readings) {
         idx++;
+        if (idx < repeat) { accepted++; continue; }
         const char* metric = r["metric"] | "";
         const char* unit   = r["unit"]   | "";
         // No default: an absent value must be rejected, not read as 0.
@@ -361,6 +387,8 @@ static void handleIngestPayload(AsyncWebServerRequest* req,
     // plainly that the rest of the batch was not read at all, so a node that
     // gets a 200 back never mistakes it for "all of it arrived".
     //
+    s_seen.consumed(boot, seq + (uint32_t)accepted);
+
     // Every POST says the node is alive, including the empty one it sends
     // every cycle to keep config flowing (§3, "readings": []).
     remoteIngest.touch(node);

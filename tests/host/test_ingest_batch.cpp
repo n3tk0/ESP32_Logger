@@ -312,6 +312,23 @@ static void test_no_clock_holds_the_backlog() {
     CHECK(isBackfill(isLive(false, 3600), 3600, true, NOW));
 }
 
+static void test_a_batch_sent_twice_is_taken_once() {
+    SeenPrefix p;
+    CHECK_EQ(p.already(7, 100, 48), 0);
+    p.consumed(7, 148);
+    CHECK_EQ(p.already(7, 100, 48), 48);                 // the answer was lost
+    CHECK_EQ(p.already(7, 100, 60), 48);                 // and it has grown since
+    CHECK_EQ(p.already(7, 148, 48), 0);
+    CHECK_EQ(p.already(8, 0, 48), 0);                    // the node restarted
+    CHECK_EQ(p.already(0, 100, 48), 0);                  // older firmware: never
+    p.consumed(7, 120);                                  // an old copy never moves it back
+    CHECK_EQ(p.already(7, 100, 48), 48);
+    p.consumed(9, 0xFFFFFFF0u);
+    CHECK_EQ(p.already(9, 0xFFFFFFE0u, 48), 16);
+    for (uint32_t b = 20; b < 20 + SeenPrefix::CAP; b++) p.consumed(b, 10);
+    CHECK_EQ(p.already(7, 100, 48), 0);                  // forgotten, not mistaken
+}
+
 int main() {
     RUN(test_the_last_of_each_metric_is_the_current_value);
     RUN(test_a_metric_reported_once_is_still_current);
@@ -324,5 +341,6 @@ int main() {
     RUN(test_a_middle_catch_up_batch_is_all_history);
     RUN(test_no_clock_holds_the_backlog);
     RUN(test_an_hours_backlog_splits_into_one_mailbox_slot_per_metric);
+    RUN(test_a_batch_sent_twice_is_taken_once);
     return SUMMARY();
 }

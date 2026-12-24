@@ -19,7 +19,16 @@
 #include "../core/Globals.h"    // bootCount, to tie a log line to a boot
 #include "../pipeline/DataPipeline.h"   // fsMutex
 #include "../sensors/RemoteIngest.h"
+#include "../utils/AtomicWrite.h"
 #include "../utils/MutexGuard.h"
+
+/// Encrypted peers the driver holds: IDF 4.4's default (6) on the C3 and S3,
+/// and what the prebuilt Arduino libraries were compiled with.
+#ifdef ESP_NOW_MAX_ENCRYPT_PEER_NUM
+static constexpr int ESPNOW_ENCRYPT_PEERS = ESP_NOW_MAX_ENCRYPT_PEER_NUM;
+#else
+static constexpr int ESPNOW_ENCRYPT_PEERS = 6;
+#endif
 
 // ============================================================================
 // WHICH TASK DOES WHAT, AND WHY IT MATTERS
@@ -330,38 +339,42 @@ static bool saveNodes() {
         return false;
     }
 
-    File f = LittleFS.open(NODES_FILE, "w");
-    if (!f) {
-        Log.println("[ESPNOW] could not open the node file for writing "
+    // Written beside the old file and renamed over it once every byte is in:
+    // a full filesystem used to leave a short file, which the next boot
+    // discarded — and every node had to be paired again.
+    const bool ok = atomicWrite(LittleFS, NODES_FILE, [&snap](File& f) {
+        return f.write((const uint8_t*)&NODES_MAGIC, sizeof(NODES_MAGIC)) == sizeof(NODES_MAGIC) &&
+               f.write((const uint8_t*)snap, sizeof(snap)) == sizeof(snap);
+    });
+    if (!ok) {
+        Log.println("[ESPNOW] could not write the node file "
                        "— retrying in 60 s");
         s_saveRetryAtMs = millis() + 60000u;
         if (s_saveRetryAtMs == 0) s_saveRetryAtMs = 1;   // 0 means "no backoff"
         return false;
     }
-    f.write((const uint8_t*)&NODES_MAGIC, sizeof(NODES_MAGIC));
-    for (int i = 0; i < EspNowNodeTable::CAP; i++)
-        f.write((const uint8_t*)&snap[i], sizeof(snap[i]));
-    f.close();
     s_dirty = false;
     s_saveRetryAtMs = 0;
     return true;
 }
 
-static void loadNodes() {
+/// False when the filesystem was busy: nothing was read, and going on with an
+/// empty table would let the next save write it over the good file.
+static bool loadNodes() {
     // Same lock as saveNodes(), and needed for the same reason: this runs from
     // espnowIngestBegin(), which loop() calls once the network is up — after
     // TaskManager::init(), so StorageTask is already writing. The discards
     // below are removes, which is a write however it is spelled.
     MutexGuard guard(fsMutex, pdMS_TO_TICKS(2000));
     if (fsMutex && !guard.isLocked()) {
-        Log.println("[ESPNOW] fsMutex timeout — the node table starts empty");
-        return;
+        Log.println("[ESPNOW] fsMutex timeout — reading the node table again shortly");
+        return false;
     }
 
-    if (!LittleFS.exists(NODES_FILE)) return;
+    if (!LittleFS.exists(NODES_FILE)) return true;
 
     File f = LittleFS.open(NODES_FILE, "r");
-    if (!f) return;
+    if (!f) return false;
 
     const size_t want = sizeof(NODES_MAGIC) +
                         sizeof(EspNowNode) * (size_t)EspNowNodeTable::CAP;
@@ -373,7 +386,7 @@ static void loadNodes() {
                       (unsigned)f.size(), (unsigned)want);
         f.close();
         LittleFS.remove(NODES_FILE);
-        return;
+        return true;
     }
 
     uint32_t magic = 0;
@@ -382,7 +395,7 @@ static void loadNodes() {
         Log.println("[ESPNOW] node file magic mismatch — discarding");
         f.close();
         LittleFS.remove(NODES_FILE);
-        return;
+        return true;
     }
 
     for (int i = 0; i < EspNowNodeTable::CAP; i++) {
@@ -401,6 +414,7 @@ static void loadNodes() {
     }
     f.close();
     Log.printf("[ESPNOW] restored %d node(s)\n", s_nodes.count());
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -447,6 +461,16 @@ static bool addBroadcastPeer() {
 // The receive callback — WiFi task
 // ---------------------------------------------------------------------------
 
+/// The table slot of `nodeId` if `mac` is the MAC it was paired with, else
+/// -1. Config frames are encrypted with the shared key, so the radio already
+/// proved the sender holds it; this stops one node speaking for another.
+/// Caller holds s_nodeMux.
+static int slotFor(const uint8_t* mac, uint8_t nodeId) {
+    const int idx = s_nodes.indexOf(nodeId);
+    if (idx < 0 || memcmp(s_nodes.at(idx).mac, mac, 6) != 0) return -1;
+    return idx;
+}
+
 /// Answer a DATA frame.
 ///
 /// A frame from a node we do not know still gets an answer, and it carries
@@ -460,7 +484,7 @@ static void sendAck(const uint8_t* mac, uint8_t nodeId, uint16_t seq) {
     uint16_t interval = 0;
 
     taskENTER_CRITICAL(&s_nodeMux);
-    const int idx = s_nodes.indexOf(nodeId);
+    const int idx = slotFor(mac, nodeId);   // another board's number: pair again
     if (idx >= 0) {
         known    = true;
         // §5: with a config held the interval travels in it; any other value
@@ -486,16 +510,6 @@ static void sendAck(const uint8_t* mac, uint8_t nodeId, uint16_t seq) {
     a.channel   = currentChannel();
 
     if (esp_now_send(mac, (const uint8_t*)&a, sizeof(a)) == ESP_OK) s_stats.acksSent++;
-}
-
-/// The table slot of `nodeId` if `mac` is the MAC it was paired with, else
-/// -1. Config frames are encrypted with the shared key, so the radio already
-/// proved the sender holds it; this stops one node speaking for another.
-/// Caller holds s_nodeMux.
-static int slotFor(const uint8_t* mac, uint8_t nodeId) {
-    const int idx = s_nodes.indexOf(nodeId);
-    if (idx < 0 || memcmp(s_nodes.at(idx).mac, mac, 6) != 0) return -1;
-    return idx;
 }
 
 /// Park a frame for the tick. False when the ring is full.
@@ -721,6 +735,21 @@ static void onRecv(const uint8_t* mac, const uint8_t* data, int len) {
     // rather than double-counting; the CSV gets two rows with the same stamp.
     // Deduplicating properly needs per-sample identity rather than per-frame,
     // which the wire format does not carry today.
+    // A number the table gives to another board: nothing of it is kept, and
+    // the ACK tells the sender to pair again. A frame accepted by number alone
+    // let anything in range write one node's readings, and move its sequence
+    // on so that its own next frames were dropped as old.
+    if (type == EN_MSG_DATA || type == EN_MSG_DATA2) {
+        taskENTER_CRITICAL(&s_nodeMux);
+        const bool foreign = s_nodes.byId(data[3]) && slotFor(mac, data[3]) < 0;
+        taskEXIT_CRITICAL(&s_nodeMux);
+        if (foreign) {
+            s_stats.unknownNode++;
+            sendAck(mac, data[3], enRdU16(data + 4));
+            return;
+        }
+    }
+
     if (!ringPush(mac, type, data, len)) return;
 
     // A CFG_ACK or FW_DONE is not acknowledged: the node sends it and goes
@@ -782,6 +811,7 @@ static bool servicePendingDiscover() {
     // Reuse the slot this MAC already holds, so re-pairing a node the
     // collector already knows does not consume a second id.
     const EspNowNode* n = s_nodes.byMac(mac);
+    const bool added = n == nullptr;
     if (!n) {
         for (uint8_t id = 1; id < 255 && !n; id++)
             if (!s_nodes.byId(id))
@@ -793,6 +823,23 @@ static bool servicePendingDiscover() {
     if (!assigned) {
         Log.println("[ESPNOW] pairing refused: node table is full");
         return false;
+    }
+
+    // The driver holds fewer encrypted peers than the table has slots. Asked
+    // BEFORE the WELCOME: sent to a node that then gets no peer, it left that
+    // node sure it was paired and transmitting into nothing.
+    if (!esp_now_is_peer_exist(mac)) {
+        esp_now_peer_num_t pn = {};
+        if (esp_now_get_peer_num(&pn) == ESP_OK && pn.encrypt_num >= ESPNOW_ENCRYPT_PEERS) {
+            Log.printf("[ESPNOW] pairing refused: the radio holds %d encrypted nodes at most\n",
+                       ESPNOW_ENCRYPT_PEERS);
+            if (added) {
+                taskENTER_CRITICAL(&s_nodeMux);
+                s_nodes.remove(assigned);
+                taskEXIT_CRITICAL(&s_nodeMux);
+            }
+            return false;
+        }
     }
 
     WelcomeMsg w{};
@@ -890,7 +937,7 @@ static bool acceptFrame(const RxFrame& f, char* outId, size_t outIdLen,
     const uint32_t ours = nowEpoch();
 
     taskENTER_CRITICAL(&s_nodeMux);
-    EspNowNode* n = s_nodes.byId(h.nodeId);
+    EspNowNode* n = slotFor(f.mac, h.nodeId) >= 0 ? s_nodes.byId(h.nodeId) : nullptr;
     if (n) {
         const EspNowSeqVerdict v =
             espnowSeqCheck(n->haveSeq, n->lastSeq, h.seq, h.flags);
@@ -929,7 +976,7 @@ static bool acceptFrame(const RxFrame& f, char* outId, size_t outIdLen,
                 }
             }
 
-            const uint32_t base = h.epoch ? h.epoch : ours;
+            const uint32_t base = espnowBaseEpoch(ours, h.epoch);
             for (int i = 0; i < nb; i++) {
                 n->lastMv = bMv[i];
                 const uint32_t ts = (base > bDt[i]) ? base - bDt[i] : base;
@@ -1039,6 +1086,9 @@ static void serviceCfgReport() {
 static void syncCfgMirrors() {
     const uint32_t gen = nodeCfgGeneration();
     if (gen == s_cfgMirrorGen) return;
+    static uint32_t s_againMs = 0;          // millis()|1 to wait for, 0 = now
+    if (s_againMs && (int32_t)(millis() - s_againMs) < 0) return;
+    s_againMs = 0;
     bool again = false;
     for (int i = 0; i < EspNowNodeTable::CAP; i++) {
         taskENTER_CRITICAL(&s_nodeMux);
@@ -1057,8 +1107,12 @@ static void syncCfgMirrors() {
         uint16_t len = 0;
         if (send && !keep) {
             char* buf = (char*)malloc(EN_CFG_MAX_TOTAL + 1);
+            // No heap for it now, or for the store's own scratch: the config
+            // is still due, so come back rather than call it mirrored.
+            bool retry = buf == nullptr;
             uint16_t rev = 0;
-            const size_t n = buf ? nodeCfgRadioDoc(id, buf, EN_CFG_MAX_TOTAL + 1, rev) : 0;
+            const size_t n = buf ? nodeCfgRadioDoc(id, buf, EN_CFG_MAX_TOTAL + 1, rev, retry) : 0;
+            if (retry) again = true;
             if (n && rev == r.rev) {
                 char* fit = (char*)realloc(buf, n);
                 doc = fit ? fit : buf;
@@ -1083,6 +1137,7 @@ static void syncCfgMirrors() {
         free(old);
     }
     if (!again) s_cfgMirrorGen = gen;
+    else        s_againMs = (millis() + 1000) | 1;   // each try reads files
 }
 
 /// A FW_DONE (§4.3): the store maps it to a status. The transfer it ends is
@@ -1200,7 +1255,10 @@ void espnowIngestTick() {
         // SensorManager stamps only a reading whose timestamp is zero, so what
         // is derived here is the time the reading is filed under. Zero when
         // neither side has a clock, which the history path below tests for.
-        const uint32_t base = h.epoch ? h.epoch : nowEpoch();
+        // One far from ours is not used: after an outage without an ACK the
+        // node's oscillator can be minutes out, and its current reading would
+        // be filed as history — or in the future (espnowBaseEpoch).
+        const uint32_t base = espnowBaseEpoch(nowEpoch(), h.epoch);
 
         // WHERE EACH SAMPLE GOES
         //
@@ -1294,6 +1352,9 @@ bool espnowIngestBegin() {
         return false;
     }
 
+    // First, because it is the step that can ask to be called again.
+    if (!loadNodes()) return false;
+
     // MODEM SLEEP OFF, SAID OUT LOUD RATHER THAN ASSUMED.
     //
     // WIFI_PS_MIN_MODEM breaks ESP-NOW unicast while leaving broadcast
@@ -1325,7 +1386,6 @@ bool espnowIngestBegin() {
     esp_now_register_recv_cb(onRecv);
     addBroadcastPeer();
 
-    loadNodes();
     {
         // Read-only open. A namespace that has never been written does not
         // exist, and begin() returns false for it — which is the ordinary
@@ -1407,8 +1467,13 @@ bool espnowAddNode(const uint8_t mac[6], uint8_t nodeId, const char* label,
     const bool peerExisted = s_up && esp_now_is_peer_exist(mac);
     if (s_up && !addPeer(mac)) return false;
 
+    char was[sizeof(EspNowNode::id)] = {0}, now[sizeof(EspNowNode::id)] = {0};
     taskENTER_CRITICAL(&s_nodeMux);
-    const bool ok = s_nodes.add(mac, nodeId, label, intervalS) != nullptr;
+    if (const EspNowNode* o = s_nodes.byId(nodeId))
+        if (memcmp(o->mac, mac, 6) == 0) memcpy(was, o->id, sizeof(was));
+    const EspNowNode* a = s_nodes.add(mac, nodeId, label, intervalS);
+    const bool ok = a != nullptr;
+    if (a) memcpy(now, a->id, sizeof(now));
     // A slot is reused, so whatever the previous occupant's clock was doing is
     // not this node's measurement. add() also returns the existing entry when
     // the node is merely being renamed — clearing there costs one report.
@@ -1425,6 +1490,7 @@ bool espnowAddNode(const uint8_t mac[6], uint8_t nodeId, const char* label,
         if (s_up && !peerExisted) esp_now_del_peer(mac);
         return false;
     }
+    nodeCfgNoteRename(was, now);     // its sensor listens for the label
     s_dirty = true;
     s_cfgMirrorGen = 0;
     s_fwMirrorGen  = 0;
