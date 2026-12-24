@@ -752,6 +752,14 @@ function filesInit() {
   filesRender();
 }
 
+// When a file was last written, by the device's clock, or a dash when it was
+// written before that clock was set.
+function _fileWhen(ts) {
+  if (!ts) return "—";
+  var off = window.ST && ST.utcOffset !== undefined ? +ST.utcOffset : -new Date(ts * 1000).getTimezoneOffset() * 60;
+  return new Date((ts + off) * 1000).toISOString().slice(0, 16).replace("T", " ");
+}
+
 function filesRender() {
   var tabs = document.getElementById("tabs");
   if (tabs) {
@@ -865,9 +873,10 @@ function filesRender() {
         }
         rows +=
           '<tr><td style="width:32px">' + icon + "</td>" +
-          "<td>" + nameCell + "</td>" +
+          "<td>" + nameCell +
+            (f.isDir ? "" : '<span class="fmeta">' + fmtBytes(f.size) + (f.mtime ? " · " + esc(_fileWhen(f.mtime)) : "") + "</span>") + "</td>" +
           "<td>" + (f.isDir ? "—" : fmtBytes(f.size)) + "</td>" +
-          "<td>" + (f.modified ? esc(f.modified) : "") + "</td>" +
+          "<td>" + esc(_fileWhen(f.mtime)) + "</td>" +
           '<td><div class="row-acts">' + actions + "</div></td></tr>";
       });
       list.innerHTML =

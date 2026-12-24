@@ -56,7 +56,7 @@ I18n.register("cmdPalette", {
     platform: "Платформа",
     networkAndTime: "Мрежа и време",
     dataLog: "Дневник",
-    export: "Export",
+    export: "Експорт",
 
     switchToDark: "Превключи на тъмна тема",
     switchToLight: "Превключи на светла тема",

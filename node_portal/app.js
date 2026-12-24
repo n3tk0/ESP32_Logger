@@ -119,11 +119,11 @@ en: {
   e_sInt: "A whole number from 0 to 65535.", e_warmup: "10 to 120 s."
 },
 bg: {
-  title: "Настройка на възела", stepOf: "Стъпка {n} от {m}",
+  title: "Настройка на нода", stepOf: "Стъпка {n} от {m}",
   s_net: "Мрежа", s_coll: "Колектор", s_board: "Платка и I2C", s_sens: "Сензори",
-  s_batt: "Батерия", s_node: "Този възел", s_review: "Преглед и запис",
+  s_batt: "Батерия", s_node: "Този нод", s_review: "Преглед и запис",
   back: "Назад", next: "Напред", save: "Запис и рестарт",
-  loadFail: "Настройките на възела не могат да бъдат прочетени ({e}).", reload: "Презареди",
+  loadFail: "Настройките на нода не могат да бъдат прочетени ({e}).", reload: "Презареди",
   keep: "запазена — празно я запазва", notSet: "не е зададена", show: "Покажи",
   ssid: "Име на мрежата (SSID)", pass: "Парола", scan: "Търси", scanning: "Търсене…",
   scanNone: "Няма открити мрежи. Приближете се или въведете името.",
@@ -136,7 +136,7 @@ bg: {
   bHint: "Basic Auth данните на колектора, ако ги използва. Пазят и тази страница в локалната мрежа.",
   lmk: "ESP-NOW ключ",
   lmkHint: "16 символа, ключът на колектора. Въвежда се само тук; не се предава по радиото.",
-  link: "Връзка", paired: "Сдвоен", pairedAs: "възел №{n}", notPaired: "не е сдвоен",
+  link: "Връзка", paired: "Сдвоен", pairedAs: "нод №{n}", notPaired: "не е сдвоен",
   channel: "Канал", collector: "Колектор", lastOk: "Последна доставка", never: "никога", ago: "преди {t}",
   reachable: "достъпен", unreachable: "недостъпен", unknown: "неизвестно",
   linkHint: "Състоянието отпреди режима на настройка (ESP-NOW е изключен, докато страницата е отворена). За сдвояване отворете прозореца на колектора и запазете тук.",
@@ -151,7 +151,7 @@ bg: {
   metrics: "Метрики", budget: "{n} / {m} метрики", sensCount: "{n} / {m} сензора",
   noSensors: "Все още няма сензори. Добавете отдолу.", add: "Добави", remove: "Премахни",
   needAwake: "(изисква без сън)",
-  sleepUnsafe: "SDS011 и броячът на импулси изискват буден възел. Изключете „Дълбок сън“ в „Този възел“.",
+  sleepUnsafe: "SDS011 и броячът на импулси изискват буден нод. Изключете „Дълбок сън“ в „Този нод“.",
   addr: "I2C адрес", probe: "провери двата", pin: "Пин за данни", count: "Сонди на този пин",
   metricName: "Име на метриката", metricHint: "≤10 символа; още сонди добавят _1, _2 …",
   rx: "RX пин (TX на сензора)", tx: "TX пин (RX на сензора)", mode: "Режим", rain: "Дъждомер", flow: "Разходомер",
@@ -165,8 +165,8 @@ bg: {
   battPin: "Пин за батерията", battPinHint: "ADC пинът в средата на делителя (A0 на XIAO).",
   divider: "Коефициент на делителя", dividerHint: "2.0 при два еднакви резистора.",
   trim: "Корекция", trimHint: "Корекция след делителя. 1.0 = без.",
-  calib: "Калибриране", measured: "Измерих (V)", reported: "Възелът отчита (V)",
-  calibHint: "Измерете батерията с мултицет; сравнете с възела.",
+  calib: "Калибриране", measured: "Измерих (V)", reported: "Нодът отчита (V)",
+  calibHint: "Измерете батерията с мултицет; сравнете с нода.",
   useTrim: "Използвай корекция {v}", calibNeed: "Въведете двете напрежения.",
   name: "Име",
   nameHintW: "Идентификаторът, под който колекторът записва данните. ≤16 от A-Z a-z 0-9 _ -",
@@ -181,18 +181,18 @@ bg: {
   fwFail: "Качването не успя: {e}",
   fwOld: "Този фърмуер не може да се обнови от страницата.",
   fwKeep: " Работещият фърмуер не е променен.",
-  fe_not_node_image: "Не е фърмуер за този възел.", fe_too_big: "Твърде голям за този възел.",
+  fe_not_node_image: "Не е фърмуер за този нод.", fe_too_big: "Твърде голям за този нод.",
   fe_write_failed: "Записът не успя ({d}).",
-  issues: "Възелът ще откаже тази конфигурация:", noIssues: "Изглежда наред. Записът рестартира възела.",
+  issues: "Нодът ще откаже тази конфигурация:", noIssues: "Изглежда наред. Записът рестартира нода.",
   secNew: "нова", secKeep: "запазена", secClr: "изтрита",
   clr: "Изтрий запазената", clrUndo: "Запази я", clrPh: "ще бъде изтрита — въведете нова, за да я зададете",
-  saving: "Запис…", saved: "Запазено, рестартиране…", waiting: "Изчакване възелът да се върне…",
-  isBack: "Възелът е отново на линия (работи от {t}).",
-  apGone: "Възелът се рестартира и затвори мрежата за настройка, както се очаква: {what} Върнете се към обичайната WiFi мрежа.",
+  saving: "Запис…", saved: "Запазено, рестартиране…", waiting: "Изчакване нодът да се върне…",
+  isBack: "Нодът е отново на линия (работи от {t}).",
+  apGone: "Нодът се рестартира и затвори мрежата за настройка, както се очаква: {what} Върнете се към обичайната WiFi мрежа.",
   apGoneW: "свързва се към „{ssid}“ и ще изпраща към {host}.",
   apGoneE: "отново е на радиото и ще търси колектора.",
-  apNote: "В мрежата на възела тази страница се затваря при рестарта.",
-  close: "Затвори", saveFail: "Записът не успя: {e}", refused: "Възелът отказа: {r}",
+  apNote: "В мрежата на нода тази страница се затваря при рестарта.",
+  close: "Затвори", saveFail: "Записът не успя: {e}", refused: "Нодът отказа: {r}",
   e_name: "1–16 от A-Z a-z 0-9 _ -",
   e_interval: "Цяло число от 10 до 65535.", e_port: "1–65535.",
   e_host: "Въведете адреса на колектора.", e_ssid: "Въведете името на мрежата.",
@@ -200,7 +200,7 @@ bg: {
   e_budget: "{n} метрики; колекторът приема най-много {m}.",
   e_many: "Най-много {m} сензора.",
   e_both: "BME280 и BME688 публикуват едни и същи метрики; изберете един.",
-  e_dupType: "Само един {t}.", e_sleep: "{t} изисква възелът да е буден — изключете „Дълбок сън“.",
+  e_dupType: "Само един {t}.", e_sleep: "{t} изисква нодът да е буден — изключете „Дълбок сън“.",
   e_rx16: "GPIO16 няма прекъсване; RX на SDS011 се нуждае от такова.",
   e_count: "От 1 до 8 сонди.", e_metric: "До 10 символа.", e_pos: "Трябва да е по-голямо от 0.",
   e_sInt: "Цяло число от 0 до 65535.", e_warmup: "От 10 до 120 s."
@@ -754,7 +754,7 @@ function render() {
   document.title = t("title") + (S.cfg.name ? " · " + S.cfg.name : "");
   var h = head() + '<div class="steps" id="steps">';
   for (var i = 0; i < S.steps.length; i++) {
-    h += '<button type="button" data-a="go" data-i="' + i + '" aria-label="' + esc(t("s_" + S.steps[i])) + '"' + (i === S.step ? ' aria-current="step"' : "") + ">" + (i + 1) + "</button>";
+    h += '<button type="button" data-a="go" data-i="' + i + '" aria-label="' + esc(t("s_" + S.steps[i])) + '" title="' + esc(t("s_" + S.steps[i])) + '"' + (i === S.step ? ' aria-current="step"' : "") + "><b>" + (i + 1) + "</b><span>" + esc(t("s_" + S.steps[i])) + "</span></button>";
   }
   h += '</div><div class="step-name">' + esc(t("stepOf", { n: S.step + 1, m: S.steps.length })) + " · " + esc(t("s_" + S.steps[S.step])) + "</div>";
   h += '<div id="srv"></div>' + R[S.steps[S.step]]();
@@ -945,6 +945,17 @@ function isOpen(n) {
   if (typeof n.enc === "number") return hw() === "esp8266" ? n.enc === 7 : n.enc === 0;
   return false;
 }
+// Draws the page again without taking the keyboard from the field being typed
+// in: the scan ends while the network's name or password is being entered.
+function renderKeep() {
+  var a = document.activeElement, id = a && a.id, from = null, to = null;
+  try { from = a.selectionStart; to = a.selectionEnd; } catch (e) {}
+  render();
+  var b = id && $(id);
+  if (!b || b === document.activeElement) return;
+  b.focus();
+  try { if (from !== null) b.setSelectionRange(from, to); } catch (e) {}
+}
 function scan() {
   S.scan = "running";
   render();
@@ -960,9 +971,9 @@ function scan() {
         for (var k in by) { by[k].open = isOpen(by[k]); out.push(by[k]); }
         out.sort(function (a, b) { return b.rssi - a.rssi; });
         S.scan = out;
-        if (S.steps[S.step] === "net") render();
+        if (S.steps[S.step] === "net") renderKeep();
       } else if (++tries < 20) setTimeout(poll, 1500);
-      else { S.scan = []; if (S.steps[S.step] === "net") render(); }
+      else { S.scan = []; if (S.steps[S.step] === "net") renderKeep(); }
     });
   })();
 }

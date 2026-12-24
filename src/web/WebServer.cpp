@@ -395,6 +395,9 @@ static bool scanDir(fs::FS& fs, const String& dir, JsonArray& arr,
                     o["path"]  = fullPath;
                     o["isDir"] = false;
                     o["size"]  = (uint32_t)entry.size();
+                    // Left out when it was written before the clock was set.
+                    const time_t mt = entry.getLastWrite();
+                    if (mt > 1600000000) o["mtime"] = (uint32_t)mt;
                 }
             }
             entry.close();

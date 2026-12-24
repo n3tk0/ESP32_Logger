@@ -376,7 +376,7 @@ static void kdFooterNote(char* buf, size_t n) {
         if (nodes[i].lastSeenMs > newest) newest = nodes[i].lastSeenMs;
     }
     if (have > 0) {
-        at += snprintf(buf + at, n - at, KD_T(" · %d node%s", " · %d възел%s"),
+        at += snprintf(buf + at, n - at, KD_T(" · %d node%s", " · %d нод%s"),
                        have, (have == 1) ? "" : KD_T("s", "а"));
         if (at < 0 || (size_t)at >= n) return;
         if (newest) {

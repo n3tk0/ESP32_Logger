@@ -334,6 +334,14 @@
   };
 
   // Late additions (moved here from raw inline SVGs in index.html).
+  ICON_PATHS["thermometer-sun"] =
+    '<path d="M12 9a4 4 0 0 0-2 7.5"></path><path d="M12 3v2"></path>' +
+    '<path d="m6.6 18.4-1.4 1.4"></path>' +
+    '<path d="M20 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"></path>' +
+    '<path d="M4 13H2"></path><path d="M6.34 7.34 4.93 5.93"></path>';
+  ICON_PATHS["leaf"] =
+    '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"></path>' +
+    '<path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"></path>';
   ICON_PATHS["terminal"] =
     '<polyline points="4 17 10 11 4 5"></polyline>' +
     '<line x1="12" x2="20" y1="19" y2="19"></line>';

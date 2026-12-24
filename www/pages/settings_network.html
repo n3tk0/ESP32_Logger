@@ -83,8 +83,8 @@
               style="display:none;margin-bottom:1rem;max-height:200px;overflow-y:auto;border:1px solid var(--border);border-radius:8px">
             </div>
             <div class="field"><label class="field-label" data-i18n="settingsPages.netPassword">Password</label>
-              <div style="display:flex;gap:8px">
-                <input type="password" name="clientPassword" id="net-cPass" class="input" style="flex:1">
+              <div style="display:flex;flex-wrap:wrap;gap:8px">
+                <input type="password" name="clientPassword" id="net-cPass" class="input" style="flex:1 1 160px;min-width:0">
                 <button type="button" class="btn" data-click="togglePass" data-args='["net-cPass"]'><span data-icon="eye"></span></button>
                 <button type="button" class="btn" data-click="netTestWifi" data-i18n-title="settingsPages.netTestTitle" title="Verify credentials without saving">🧪 <span data-i18n="settingsPages.netTest">Test</span></button>
               </div>

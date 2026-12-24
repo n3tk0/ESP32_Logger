@@ -77,6 +77,7 @@ with sync_playwright() as p:
     check("warn" in cls and "GPIO9" in txt,
           f"D9 resolves to GPIO9 and is a warning, not a refusal: {txt!r}")
 
+    pg.select_option("#mode", "legacy")   # the flow pin is only asked for here
     pg.fill("#pin-flowSensor", "12")
     cls, txt = hint(pg, "flowSensor")
     check("err" in cls and "flash" in txt.lower(), f"GPIO12 is the flash bus, red: {txt!r}")

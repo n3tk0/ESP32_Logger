@@ -202,7 +202,7 @@
             '<div class="card-title"><span data-icon="wind"></span> ' + esc(ieT("iotExt.cardAqiTitle")) + '</div>' +
             '<div style="display:flex;align-items:center;gap:6px">' +
               '<select class="ov-sensor-pick" id="ov-aqi-pick" data-card-bind="aqi" title="' + esc(ieT("iotExt.assignPmSensor")) + '"><option value="">' + esc(ieT("iotExt.auto")) + '</option></select>' +
-              '<span class="badge ok" id="aqi-badge">GOOD</span>' +
+              '<span class="badge dim" id="aqi-badge">—</span>' +
             '</div>' +
           '</div>' +
           '<div class="card-body" style="padding:0">' +
@@ -210,7 +210,7 @@
               '<div class="aqi-gauge">' +
                 '<svg viewBox="0 0 120 120">' +
                   '<circle class="aqi-track" cx="60" cy="60" r="50"/>' +
-                  '<circle class="aqi-fill" id="aqi-arc" cx="60" cy="60" r="50" stroke-dasharray="314" stroke-dashoffset="220"/>' +
+                  '<circle class="aqi-fill" id="aqi-arc" cx="60" cy="60" r="50" stroke-dasharray="314" stroke-dashoffset="314"/>' +
                 '</svg>' +
                 '<div class="aqi-center">' +
                   '<div class="aqi-label" id="aqi-gauge-label">AQI</div>' +
@@ -239,9 +239,9 @@
           '</div>' +
           '<div class="card-body">' +
             '<div class="grid grid-3" style="gap:10px" id="ov-env-kpis">' +
-              '<div class="kpi" style="padding:14px"><div class="kpi-l"><span data-icon="thermometer"></span> ' + esc(ieT("iotExt.temp")) + '</div><div class="kpi-v"><span class="num" id="ov-temp">—</span><span class="unit">°C</span></div><div class="kpi-d" id="ov-temp-d">—</div><svg class="metric-spark-bg" id="ov-temp-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
-              '<div class="kpi" style="padding:14px"><div class="kpi-l"><span data-icon="droplet"></span> ' + esc(ieT("iotExt.humidity")) + '</div><div class="kpi-v"><span class="num" id="ov-hum">—</span><span class="unit">%</span></div><div class="kpi-d" id="ov-hum-d">—</div><svg class="metric-spark-bg" id="ov-hum-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
-              '<div class="kpi" style="padding:14px"><div class="kpi-l"><span data-icon="gauge"></span> ' + esc(ieT("iotExt.pressure")) + '</div><div class="kpi-v"><span class="num" id="ov-pres">—</span><span class="unit">hPa</span></div><div class="kpi-d" id="ov-pres-d">—</div><svg class="metric-spark-bg" id="ov-pres-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
+              '<div class="kpi" style="padding:14px"><div class="kpi-l"><span data-icon="thermometer"></span> ' + esc(ieT("iotExt.temp")) + '</div><div class="kpi-v"><span class="num" id="ov-temp">—</span><span class="unit">°C</span></div><svg class="metric-spark-bg" id="ov-temp-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
+              '<div class="kpi" style="padding:14px"><div class="kpi-l"><span data-icon="droplet"></span> ' + esc(ieT("iotExt.humidity")) + '</div><div class="kpi-v"><span class="num" id="ov-hum">—</span><span class="unit">%</span></div><svg class="metric-spark-bg" id="ov-hum-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
+              '<div class="kpi" style="padding:14px"><div class="kpi-l"><span data-icon="gauge"></span> ' + esc(ieT("iotExt.pressure")) + '</div><div class="kpi-v"><span class="num" id="ov-pres">—</span><span class="unit">hPa</span></div><svg class="metric-spark-bg" id="ov-pres-spark" viewBox="0 0 100 36" preserveAspectRatio="none" aria-hidden="true"></svg></div>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -257,12 +257,12 @@
           '</div>' +
           '<div class="card-body">' +
             '<div class="energy-grid" id="ov-energy-grid">' +
-              '<div class="energy-tile live"><div class="energy-tile-l">' + esc(ieT("iotExt.voltage")) + '</div><div class="energy-tile-v"><span id="ov-volt">—</span><span class="u">V</span></div><div class="energy-tile-trend" id="ov-volt-t">—</div></div>' +
-              '<div class="energy-tile live"><div class="energy-tile-l">' + esc(ieT("iotExt.current")) + '</div><div class="energy-tile-v"><span id="ov-amp">—</span><span class="u">A</span></div><div class="energy-tile-trend" id="ov-amp-t">—</div></div>' +
-              '<div class="energy-tile live"><div class="energy-tile-l">' + esc(ieT("iotExt.power")) + '</div><div class="energy-tile-v"><span id="ov-power">—</span><span class="u">W</span></div><div class="energy-tile-trend" id="ov-pf-t">—</div></div>' +
-              '<div class="energy-tile"><div class="energy-tile-l">' + esc(ieT("iotExt.today")) + '</div><div class="energy-tile-v"><span id="ov-kwh-day">—</span><span class="u">kWh</span></div><div class="energy-tile-trend" id="ov-kwh-day-t">—</div></div>' +
-              '<div class="energy-tile"><div class="energy-tile-l">' + esc(ieT("iotExt.thisWeek")) + '</div><div class="energy-tile-v"><span id="ov-kwh-week">—</span><span class="u">kWh</span></div><div class="energy-tile-trend" id="ov-kwh-week-t">—</div></div>' +
-              '<div class="energy-tile"><div class="energy-tile-l">' + esc(ieT("iotExt.thisMonth")) + '</div><div class="energy-tile-v"><span id="ov-kwh-month">—</span><span class="u">kWh</span></div><div class="energy-tile-trend" id="ov-kwh-month-t">—</div></div>' +
+              '<div class="energy-tile live"><div class="energy-tile-l">' + esc(ieT("iotExt.voltage")) + '</div><div class="energy-tile-v"><span id="ov-volt">—</span><span class="u">V</span></div></div>' +
+              '<div class="energy-tile live"><div class="energy-tile-l">' + esc(ieT("iotExt.current")) + '</div><div class="energy-tile-v"><span id="ov-amp">—</span><span class="u">A</span></div></div>' +
+              '<div class="energy-tile live"><div class="energy-tile-l">' + esc(ieT("iotExt.power")) + '</div><div class="energy-tile-v"><span id="ov-power">—</span><span class="u">W</span></div></div>' +
+              '<div class="energy-tile"><div class="energy-tile-l">' + esc(ieT("iotExt.today")) + '</div><div class="energy-tile-v"><span id="ov-kwh-day">—</span><span class="u">kWh</span></div></div>' +
+              '<div class="energy-tile"><div class="energy-tile-l">' + esc(ieT("iotExt.thisWeek")) + '</div><div class="energy-tile-v"><span id="ov-kwh-week">—</span><span class="u">kWh</span></div></div>' +
+              '<div class="energy-tile"><div class="energy-tile-l">' + esc(ieT("iotExt.thisMonth")) + '</div><div class="energy-tile-v"><span id="ov-kwh-month">—</span><span class="u">kWh</span></div></div>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -645,6 +645,7 @@
 
   function ovFillEnvironment(data) {
     var envSensor = _ovWidgetSensor("environment", data);
+    _ovAutoNote("environment", envSensor && [envSensor.id]);
     if (!envSensor) return;
     var r = envSensor.readings || {};
     var t = document.getElementById("ov-temp");
@@ -660,6 +661,17 @@
       _ovQueueSpark(document.getElementById("ov-hum-spark"),  envSensor.id, "humidity");
       _ovQueueSpark(document.getElementById("ov-pres-spark"), envSensor.id, "pressure");
     }
+  }
+
+  // The picker's "Auto" names what Auto has chosen: "Auto: outside".
+  function _ovAutoNote(cardId, ids) {
+    var sel = document.querySelector('.ov-sensor-pick[data-card-bind="' + cardId + '"]');
+    var opt = sel && sel.options[0];
+    if (!opt) return;
+    if (_getBinding(cardId)) ids = [];
+    var names = (ids || []).filter(function (x, i, a) { return x && a.indexOf(x) === i; }).join(", ");
+    opt.textContent = names ? ieT("iotExt.autoFrom", { names: names }) : ieT("iotExt.auto");
+    if (names) sel.title = names;
   }
 
   // The first of `names` the sensor reports, as a number; undefined if none.
@@ -734,6 +746,7 @@
 
   function ovFillEnergy(data) {
     var energySensor = _ovWidgetSensor("energy", data);
+    _ovAutoNote("energy", energySensor && [energySensor.id]);
     if (!energySensor) return;
     var setE = function (id, v, suffix) {
       var el = document.getElementById(id);
@@ -758,7 +771,7 @@
     var from = function (s, metrics) {
       for (var j = 0; j < metrics.length; j++) {
         var v = s.readings[metrics[j]];
-        if (typeof v === "number" && isFinite(v) && _ovLive(s, metrics[j])) return { metric: metrics[j], value: v };
+        if (typeof v === "number" && isFinite(v) && _ovLive(s, metrics[j])) return { metric: metrics[j], value: v, id: s.id };
       }
       return null;
     };
@@ -776,6 +789,7 @@
     // sensor; a BME680 alone gets no row rather than its TVOC restated.
     var co2  = pick([["co2"], ["eco2"]]);
     var dial = pick([["pm25", "pm2_5"], ["iaq"]]);
+    _ovAutoNote("aqi", [dial, pm25, pm10, tvoc, co2].map(function (f) { return f && f.id; }));
 
     // The dial: an AQI from PM2.5 (EPA linear interpolation simplified);
     // without a PM sensor, the BME680's IAQ (0..500, BSEC bands).
@@ -807,10 +821,20 @@
         arc.setAttribute("stroke-dashoffset", (314 * (1 - pct)).toFixed(1));
         arc.style.stroke = color;
       }
+    } else if (scoreEl) {
+      // Whatever fed the dial has gone quiet: no old verdict in its place.
+      scoreEl.textContent = "—";
+      if (quality) { quality.textContent = "—"; quality.className = "aqi-quality"; }
+      if (badge)   { badge.textContent = "—"; badge.className = "badge dim"; }
+      if (arc) arc.setAttribute("stroke-dashoffset", "314");
     }
     var fill = function (barId, valId, found, max, unit) {
       var b = document.getElementById(barId); var v = document.getElementById(valId);
-      if (!found) return;
+      if (!found) {
+        if (b) b.style.width = "0%";
+        if (v) v.textContent = "—";
+        return;
+      }
       if (b) b.style.width = Math.min(100, (found.value / max) * 100).toFixed(0) + "%";
       if (v) v.textContent = found.value.toFixed(found.value >= 100 ? 0 : 1) + " " + unit;
     };
@@ -832,6 +856,7 @@
 
   function ovFillOutdoor(data) {
     var outdoorSensor = _ovWidgetSensor("outdoor", data);
+    _ovAutoNote("outdoor", outdoorSensor && [outdoorSensor.id]);
     if (!outdoorSensor) return;
     var rain = _ovMetric(outdoorSensor, ["rain_total", "rain"]);
     var wind = _ovMetric(outdoorSensor, ["wind_speed", "wind"]);
@@ -932,15 +957,7 @@
       return;
     }
     // Newest first, capped at 5 rows
-    feed.innerHTML = history.slice().reverse().slice(0, 5).map(function (h) {
-      if (!h) return "";
-      return '<div class="alert-feed-row">' +
-        '<span class="af-time">' + esc(_relTime(h.ts)) + '</span>' +
-        '<div><div class="af-name">' + esc(h.rule_id || "") + '</div>' +
-          '<div class="af-val">' + esc(h.value !== undefined ? String(h.value) : "") + '</div></div>' +
-        '<span class="badge ' + esc(h.outcome || "ok") + '">' + esc(_outcomeText(h.outcome)) + '</span>' +
-      '</div>';
-    }).join("");
+    feed.innerHTML = history.slice().reverse().slice(0, 5).map(_alertFeedRow).join("");
   }
 
   // ── Sensor picker & dynamic card helpers ────────────────────────────────────
@@ -1047,6 +1064,8 @@
         });
       }
     }
+    // The lists were just rebuilt, without what "Auto" stands for.
+    if (_overviewLastData) _applyOverviewData(_overviewLastData);
   }
 
   function _registerDynamicSensorCards(sensors) {
@@ -1168,7 +1187,7 @@
     kpiSnoozed: {
       title: "iotExt.kpiSnoozedTitle", icon: "bell-off",
       render: function () {
-        return '<div class="kpi"><div class="kpi-l"><span data-icon="bell-off"></span> ' + esc(ieT("iotExt.snoozed")) + '</div><div class="kpi-v"><span class="num" id="al-snoozed">0</span></div><div class="kpi-d">—</div></div>';
+        return '<div class="kpi"><div class="kpi-l"><span data-icon="bell-off"></span> ' + esc(ieT("iotExt.snoozed")) + '</div><div class="kpi-v"><span class="num" id="al-snoozed">0</span></div><div class="kpi-d">' + esc(ieT("iotExt.rightNow")) + '</div></div>';
       },
     },
     rules: {
@@ -1359,15 +1378,19 @@
       if (isFiring)  firing++;
       if (isSnoozed) snoozed++;
 
-      var expr = esc(r.expr ? r.expr.sensor + "." + r.expr.metric + " " + r.expr.op + " " + r.expr.value
-                             + (r.expr.duration_s ? " for " + r.expr.duration_s + "s" : "") : "");
+      var expr = "";
+      if (r.expr) {
+        var eu = ovUnit(r.expr.metric, "");
+        expr = esc(r.expr.sensor + " · " + ovMetricLabel(r.expr.metric) + " " + r.expr.op + " " + r.expr.value + (eu ? " " + eu : "") +
+          (r.expr.duration_s ? " · " + ieT("iotExt.forSeconds", { n: r.expr.duration_s }) : ""));
+      }
 
       var lastFired = r.last_fired
         ? _relTime(r.last_fired)
         : (r.lastFiredTs ? _relTime(r.lastFiredTs) : "—");
 
       var acts = (r.actions || []).map(function (a) {
-        return '<span class="badge dim" title="' + esc(a) + '">' + esc(a) + '</span>';
+        return '<span class="badge dim">' + esc(a === "toast" ? ieT("iotExt.actionToast") : a) + '</span>';
       }).join("");
 
       // role="group" + aria-label gives screen readers a single
@@ -1465,14 +1488,7 @@
     }
 
     // Show newest-first (API returns oldest-first)
-    hc.innerHTML = history.slice().reverse().map(function (h) {
-      return '<div class="alert-feed-row">' +
-        '<span class="af-time">' + esc(_relTime(h.ts)) + '</span>' +
-        '<div><div class="af-name">' + esc(h.rule_id || "") + '</div>' +
-          '<div class="af-val">' + esc(h.value !== undefined ? h.value : "") + '</div></div>' +
-        '<span class="badge ' + esc(h.outcome || "ok") + '">' + esc(_outcomeText(h.outcome)) + '</span>' +
-      '</div>';
-    }).join("");
+    hc.innerHTML = history.slice().reverse().map(_alertFeedRow).join("");
   }
 
   // ── "New rule" editor modal ────────────────────────────────────────────────
@@ -1483,9 +1499,9 @@
   function _ruleModalClose() {
     var ov = document.getElementById("rule-modal");
     if (ov) ov.remove();
-    document.removeEventListener("keydown", _ruleModalEsc);
+    if (_ruleKeys) { _ruleKeys(); _ruleKeys = null; }
   }
-  function _ruleModalEsc(e) { if (e.key === "Escape") _ruleModalClose(); }
+  var _ruleKeys = null;   // lets go of the keyboard (_dialogKeys)
 
   function alNewRule() { _ruleModalOpen(null); }
 
@@ -1529,7 +1545,7 @@
       '</div>';
     document.body.appendChild(ov);
     reIcons(ov);
-    document.addEventListener("keydown", _ruleModalEsc);
+    _ruleKeys = _dialogKeys(ov, _ruleModalClose);
     ov.addEventListener("click", function (e) { if (e.target === ov) _ruleModalClose(); });
     document.getElementById("rule-cancel").addEventListener("click", _ruleModalClose);
     document.getElementById("rule-cancel-x").addEventListener("click", _ruleModalClose);
@@ -1779,6 +1795,22 @@
     if (!m) return String(Math.round(value * 100) / 100);
     var u = ovUnit(m, "");
     return ovFmtValue(m, value) + (u ? " " + u : "");
+  }
+
+  // A rule by name, for the history; one deleted since is left with its id.
+  function _ruleName(id) {
+    var rule = _alertsData && _ruleById(_alertsData.rules || [], id);
+    return (rule && rule.name) || id || "";
+  }
+  // One line of the history, on the Alerts page and in the Overview's feed.
+  function _alertFeedRow(h) {
+    if (!h) return "";
+    return '<div class="alert-feed-row">' +
+      '<span class="af-time">' + esc(_relTime(h.ts)) + '</span>' +
+      '<div><div class="af-name">' + esc(_ruleName(h.rule_id)) + '</div>' +
+        '<div class="af-val">' + esc(_alertValueText(h.rule_id, h.value)) + '</div></div>' +
+      '<span class="badge ' + (h.outcome === "fired" ? "err" : "dim") + '">' + esc(_outcomeText(h.outcome)) + '</span>' +
+    '</div>';
   }
 
   // An alert history entry's outcome ("fired") in the page's language; the
@@ -2141,6 +2173,7 @@
   // ─── 4-step Add Sensor wizard ─────────────────────────────────────────────
   var _wizardEl = null;
   var _wizStep = 1;
+  var _wizKeys = null;   // lets go of the keyboard (_dialogKeys)
   var _wizLabelKeys = ["iotExt.wizStepType", "iotExt.wizStepIdZone", "iotExt.wizStepInterface", "iotExt.wizStepReview"];
 
   function buildWizardModal() {
@@ -2172,11 +2205,11 @@
     ];
 
     var typeGridHTML = typeCards.map(function (c) {
-      return '<div class="wiz-type-card" data-type="' + c[0] + '">' +
+      return '<button type="button" class="wiz-type-card" aria-pressed="false" data-type="' + c[0] + '">' +
         '<span data-icon="' + c[1] + '"></span>' +
-        '<div class="wiz-type-name">' + esc(c[2]) + '</div>' +
-        '<div class="wiz-type-meta">' + esc(c[3]) + '</div>' +
-      '</div>';
+        '<span class="wiz-type-name">' + esc(c[2]) + '</span>' +
+        '<span class="wiz-type-meta">' + esc(c[3]) + '</span>' +
+      '</button>';
     }).join("");
 
     wiz.innerHTML =
@@ -2245,8 +2278,7 @@
     // Type card selection
     wiz.querySelectorAll(".wiz-type-card").forEach(function (c) {
       c.addEventListener("click", function () {
-        wiz.querySelectorAll(".wiz-type-card").forEach(function (x) { x.classList.remove("selected"); });
-        c.classList.add("selected");
+        wizPickCard(wiz, c);
         var id = document.getElementById("wiz-id");
         if (id && id.value === "new_sensor") id.value = c.dataset.type + "_1";
         var nm = document.getElementById("wiz-name");
@@ -2265,7 +2297,7 @@
     });
     // Select first by default
     var first = wiz.querySelector(".wiz-type-card");
-    if (first) first.classList.add("selected");
+    if (first) wizPickCard(wiz, first);
 
     // Interface → show only the relevant pin fields (and refresh once now).
     var ifaceSel = wiz.querySelector("#wiz-iface");
@@ -2300,6 +2332,36 @@
         wizardSave();
       }
     });
+  }
+
+  function wizPickCard(wiz, card) {
+    wiz.querySelectorAll(".wiz-type-card").forEach(function (x) {
+      x.classList.toggle("selected", x === card);
+      x.setAttribute("aria-pressed", x === card ? "true" : "false");
+    });
+  }
+
+  // Keyboard for a dialog: Escape closes it, Tab stays inside, and the focus
+  // goes back to what opened it. Returns the function that lets go.
+  function _dialogKeys(box, close) {
+    var opener = document.activeElement;
+    function onKey(e) {
+      if (e.key === "Escape") { e.preventDefault(); close(); return; }
+      if (e.key !== "Tab") return;
+      var all = [].filter.call(box.querySelectorAll("button, input, select, textarea, a[href]"), function (el) {
+        return !el.disabled && el.offsetParent !== null && getComputedStyle(el).visibility !== "hidden";
+      });
+      if (!all.length) return;
+      var first = all[0], last = all[all.length - 1], at = document.activeElement;
+      if (!box.contains(at)) { e.preventDefault(); first.focus(); }
+      else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus(); }
+    }
+    document.addEventListener("keydown", onKey);
+    return function () {
+      document.removeEventListener("keydown", onKey);
+      if (opener && opener.isConnected && opener.focus) opener.focus();
+    };
   }
 
   function updateWizard() {
@@ -2515,13 +2577,18 @@
     _wizStep = 1;
     updateWizard();
     _wizardEl.classList.add("visible");
-    var firstCard = _wizardEl.querySelector(".wiz-type-card");
-    if (firstCard && !_wizardEl.querySelector(".wiz-type-card.selected")) firstCard.classList.add("selected");
+    if (_wizKeys) _wizKeys();
+    _wizKeys = _dialogKeys(_wizardEl, closeWizard);
+    var card = _wizardEl.querySelector(".wiz-type-card.selected") || _wizardEl.querySelector(".wiz-type-card");
+    if (card) card.focus();
   }
 
   function closeWizard() {
     if (_wizardEl) _wizardEl.classList.remove("visible");
+    if (_wizKeys) { _wizKeys(); _wizKeys = null; }
   }
+
+  window.openSensorWizard = openWizard;   // the command palette's "Add sensor"
 
   // Register openWizard / closeWizard in the handler registry
   registerHandlers({ openSensorWizard: openWizard, clAddSensor: openWizard, alNewRule: alNewRule,

@@ -19,6 +19,8 @@ I18n.register("iotExt", {
     addSensorToStart: "Add a sensor to get started.",
     addSensorsViaCoreLogic: "Add sensors via Core Logic.",
     auto: "Auto",
+    autoFrom: "Auto: {names}",
+    forSeconds: "for {n} s",
 
     // Overview cards
     cardAqiTitle: "Air Quality Index",
@@ -268,6 +270,8 @@ I18n.register("iotExt", {
     addSensorToStart: "Добавете сензор, за да започнете.",
     addSensorsViaCoreLogic: "Добавете сензори през Core Logic.",
     auto: "Автоматично",
+    autoFrom: "Авто: {names}",
+    forSeconds: "поне {n} s",
 
     // Overview cards
     cardAqiTitle: "Индекс на качество на въздуха",
@@ -456,7 +460,7 @@ I18n.register("iotExt", {
     sensorAdded: "Сензорът е добавен",
     deviceRestartingToApply: "устройството се рестартира, за да приложи промените",
     checkFirmwareLogs: "Проверете логовете на фърмуера",
-    refreshReadings: "Обнови",
+    refreshReadings: "Опресни",
     refreshReadingsHint: "Презареди отчетите, графиките и състоянието на сензорите сега",
     groupBySensor: "Групирай по сензор",
     autoRefresh: "Автоматично обновяване",

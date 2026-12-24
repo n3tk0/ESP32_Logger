@@ -120,7 +120,11 @@ def wifi(b):
 
     # ── scan
     pg.click("[data-a=scan]")
+    fld(pg, "net.ssid").click()
     pg.wait_for_selector("#nets", timeout=8000)
+    pg.keyboard.press("End")
+    pg.keyboard.type("X")
+    check(fld(pg, "net.ssid").input_value().endswith("X"), "the end of a scan does not take the keyboard from a field")
     rows = pg.locator("#nets button")
     names = [rows.nth(i).locator(".n").inner_text() for i in range(rows.count())]
     check(names.count("home") == 1, "an SSID heard from two APs is one row (%r)" % names)

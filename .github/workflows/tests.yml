@@ -439,6 +439,12 @@ jobs:
           sleep 2
           MOCK_PORT=8798 python3 tests/web/drive_web_guards.py
 
+      - name: Drive the layout on a phone, the dialogs and the wording
+        run: |
+          python3 tests/web/mock_device.py 8799 &
+          sleep 2
+          MOCK_PORT=8799 python3 tests/web/drive_ui_layout.py
+
       - name: Drive the Overview sparklines (one /api/sparks request)
         # Each Overview card asked /api/data for its own sparkline: nine
         # requests on a two-sensor Collector. They share one now.

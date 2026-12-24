@@ -4,39 +4,39 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ESP32 Logger — First-Run Setup</title>
+<script src="/js/theme-boot.js"></script>
 <link rel="stylesheet" href="/style.css">
 <style>
-  body { background: var(--bg, #1a1a1a); color: var(--text, #e0e0e0);
-         font-family: -apple-system, system-ui, sans-serif;
-         margin: 0; padding: 2rem 1rem; }
+  /* The web UI's own colours, light or dark as theme-boot.js decides. */
+  body { background: var(--bg); color: var(--text); font-family: var(--sans);
+         margin: 0; padding: 2rem 1rem; height: auto; overflow: auto; }
   .wizard { max-width: 720px; margin: 0 auto; }
   .wizard-topbar { display: flex; justify-content: flex-end; margin-bottom: .5rem; }
-  .wizard h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
-  .wizard .sub { opacity: .65; margin-bottom: 1.5rem; }
-  .step { background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.08);
-          border-radius: 12px; padding: 1.25rem 1.5rem; margin-bottom: 1rem; }
-  .step h2 { font-size: 1.1rem; margin: 0 0 1rem; }
-  .step .hint { font-size: .85rem; opacity: .6; margin-top: .35rem; }
+  .wizard h1 { font-size: 1.5rem; margin: 0 0 .25rem; }
+  .wizard .sub { color: var(--text-3); margin-bottom: 1.5rem; }
+  .step { background: var(--panel); border: 1px solid var(--border);
+          border-radius: var(--radius-lg); padding: 1.25rem 1.5rem; margin-bottom: 1rem; }
+  .step h2 { font-size: 1.05rem; margin: 0 0 1rem; }
+  .step .hint { font-size: .85rem; color: var(--text-3); margin-top: .35rem; }
   .step label { display: block; margin-bottom: .35rem; font-weight: 500; }
-  .step select, .step input { width: 100%; padding: .5rem .75rem; border-radius: 6px;
-          border: 1px solid rgba(255,255,255,.15); background: rgba(0,0,0,.3);
-          color: inherit; font-size: 1rem; box-sizing: border-box; }
-  .step input[type="number"] { width: 6rem; }
+  .step select, .step input:not([type="checkbox"]) {
+          width: 100%; height: 44px; padding: 0 .75rem; border-radius: 5px;
+          border: 1px solid var(--border-2); background: var(--panel);
+          color: var(--text); font-size: 1rem; box-sizing: border-box; }
+  .step select:focus-visible, .step input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .pin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
               gap: .75rem 1rem; margin-top: .75rem; }
   .pin-grid .pin-hint { font-size: .8rem; }
   .actions { display: flex; gap: .75rem; justify-content: flex-end; margin-top: 1.5rem; }
-  .btn { padding: .6rem 1.25rem; border-radius: 6px; border: 0; font-size: 1rem;
-         cursor: pointer; background: rgba(255,255,255,.1); color: inherit; }
-  .btn-primary { background: #4a90e2; color: #fff; }
-  .btn-primary:disabled { opacity: .4; cursor: not-allowed; }
-  .disclaimer { background: rgba(255,180,0,.1); border: 1px solid rgba(255,180,0,.3);
-                padding: .75rem 1rem; border-radius: 6px; margin: .75rem 0;
-                font-size: .9rem; }
+  .actions .btn { height: 44px; padding: 0 1.25rem; font-size: 1rem; }
+  .actions .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .disclaimer { background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+                border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+                padding: .75rem 1rem; border-radius: 6px; margin: .75rem 0; font-size: .9rem; }
   .disclaimer label { font-weight: normal; cursor: pointer; }
   .status { padding: .75rem 1rem; border-radius: 6px; margin-top: 1rem; display: none; }
-  .status.err { background: rgba(255,80,80,.15); border: 1px solid rgba(255,80,80,.4); }
-  .status.ok { background: rgba(80,200,120,.15); border: 1px solid rgba(80,200,120,.4); }
+  .status.err { background: color-mix(in srgb, var(--err) 10%, var(--panel)); border: 1px solid color-mix(in srgb, var(--err) 45%, transparent); }
+  .status.ok { background: color-mix(in srgb, var(--ok) 10%, var(--panel)); border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent); }
   .hidden { display: none; }
 </style>
 </head>
@@ -74,9 +74,9 @@
     <h2 data-i18n="firstrun.step2Title">2. Operating mode</h2>
     <label for="mode" data-i18n="firstrun.modeLabel">Mode</label>
     <select id="mode">
-      <option value="legacy" data-i18n="firstrun.modeLegacyOption">Legacy — single flow meter with deep sleep</option>
       <option value="continuous" data-i18n="firstrun.modeContinuousOption">Continuous — always-on sensor pipeline</option>
       <option value="hybrid" data-i18n="firstrun.modeHybridOption">Hybrid — both flow + sensor pipeline</option>
+      <option value="legacy" data-i18n="firstrun.modeLegacyOption">Legacy — single flow meter with deep sleep</option>
     </select>
     <div class="hint" data-i18n="firstrun.modeHint">
       Legacy and Hybrid require GPIO pin assignments for the flow pipeline.
@@ -102,7 +102,7 @@
   <div id="status" class="status"></div>
 
   <div class="actions">
-    <button type="button" class="btn btn-primary" id="saveBtn"
+    <button type="button" class="btn primary" id="saveBtn"
             data-i18n="firstrun.saveBtn"
             data-i18n-aria-label="firstrun.saveBtnAria"
             aria-label="Save configuration and reboot the device">Save &amp; reboot</button>
