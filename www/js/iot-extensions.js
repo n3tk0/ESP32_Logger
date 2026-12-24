@@ -1632,7 +1632,7 @@
     document.body.appendChild(ov);
     reIcons(ov);
     _ruleKeys = _dialogKeys(ov, _ruleModalClose);
-    ov.addEventListener("click", function (e) { if (e.target === ov) _ruleModalClose(); });
+    _dialogBackdrop(ov, _ruleModalClose);
     document.getElementById("rule-cancel").addEventListener("click", _ruleModalClose);
     document.getElementById("rule-cancel-x").addEventListener("click", _ruleModalClose);
 
@@ -2457,7 +2457,7 @@
     wizUpdateIfaceFields();
 
     wiz.querySelector("#wizClose").addEventListener("click", closeWizard);
-    wiz.addEventListener("click", function (e) { if (e.target === wiz) closeWizard(); });
+    _dialogBackdrop(wiz, closeWizard);
 
     wiz.querySelector("#wizPrev").addEventListener("click", function () {
       if (_wizStep > 1) { _wizStep--; updateWizard(); }
@@ -2495,6 +2495,17 @@
 
   // Keyboard for a dialog: Escape closes it, Tab stays inside, and the focus
   // goes back to what opened it. Returns the function that lets go.
+  // A click beside a dialog closes it, unless something was already filled in:
+  // then only its own buttons and Escape do. `box` is the backdrop.
+  function _dialogBackdrop(box, close) {
+    function touched() { box._touched = true; }
+    box.addEventListener("input", touched);
+    box.addEventListener("change", touched);
+    box.addEventListener("click", function (e) {
+      if (clickedBackdrop(e, box) && !box._touched) close();
+    });
+  }
+
   function _dialogKeys(box, close) {
     var opener = document.activeElement;
     function onKey(e) {
@@ -2727,6 +2738,7 @@
     // requests (board profiles, pins, platform config) on every page load.
     if (!_wizardEl._pinsWired) { _wizardEl._pinsWired = true; wizWirePins(_wizardEl); }
     _wizStep = 1;
+    _wizardEl._touched = false;
     updateWizard();
     _wizardEl.classList.add("visible");
     if (_wizKeys) _wizKeys();

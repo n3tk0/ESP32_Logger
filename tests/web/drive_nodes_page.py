@@ -95,6 +95,15 @@ with sync_playwright() as p:
     check(pg.locator(".node-row").count() == 5,
           "all five nodes are rows (%d)" % pg.locator(".node-row").count())
 
+    # Marking a node's name to copy it is not a click on its row.
+    r = row(pg, "en:1").locator("strong").bounding_box()
+    y = r["y"] + r["height"] / 2
+    pg.mouse.move(r["x"] + 1, y); pg.mouse.down(); pg.mouse.move(r["x"] + r["width"] - 1, y, steps=5); pg.mouse.up()
+    pg.wait_for_timeout(200)
+    check(pg.evaluate("String(getSelection())") != "" and pg.locator(".node-row-open").count() == 0,
+          "marking a node's name does not open its row (%r)" % pg.evaluate("String(getSelection())"))
+    pg.evaluate("getSelection().removeAllRanges()")
+
     # KPIs prove the merge actually merges, not just two lists side by side.
     check(pg.locator("#nd-kpi-total").inner_text().strip() == "5",
           "the total counts both transports")

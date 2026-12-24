@@ -573,6 +573,45 @@ with sync_playwright() as pw:
     check("−4.2 hPa in 3 h" in t and "82" in t, "the notice says what each condition measured (%r)" % t)
     pg.close()
 
+    # Marking text in a field and letting go beside the dialog is not a click
+    # on the backdrop.
+    def drag(pg, a, b):
+        pg.mouse.move(*a); pg.mouse.down(); pg.mouse.move(*b, steps=5); pg.mouse.up()
+        pg.wait_for_timeout(200)
+    def middle(pg, sel):
+        r = pg.locator(sel).bounding_box()
+        return r["x"] + r["width"] / 2, r["y"] + r["height"] / 2
+    for name, go, box, field in (
+            ("rule editor", "document.querySelector('.alert-rule[data-id=r1] [data-click=alEditRule]').click()", "#rule-modal", "#rule-name"),
+            ("add sensor", "openSensorWizard()", "#sensorWizard", "#wiz-id")):
+        pg, dev = opened("alerts" if name == "rule editor" else "sensors", Device())
+        def shown():
+            return pg.locator(box).count() > 0 and pg.locator(box).is_visible()
+        def start():
+            pg.evaluate(go)
+            pg.wait_for_timeout(400)
+            if name == "add sensor":
+                pg.click("#wizNext")
+                pg.wait_for_timeout(200)
+        start()
+        at = middle(pg, field)
+        drag(pg, at, (5, at[1]))
+        check(shown(), name + ": marking text and letting go outside keeps it open")
+        drag(pg, (5, at[1]), at)
+        check(shown(), name + ": nor does a press outside that ends inside")
+        pg.mouse.click(5, at[1])
+        pg.wait_for_timeout(200)
+        check(not shown(), name + ": a click beside an untouched one closes it")
+        start()
+        pg.fill(field, "Mine")
+        pg.mouse.click(5, at[1])
+        pg.wait_for_timeout(200)
+        check(shown() and pg.input_value(field) == "Mine", name + ": but not once something is filled in")
+        pg.keyboard.press("Escape")
+        pg.wait_for_timeout(200)
+        check(not shown(), name + ": Escape still closes it")
+        pg.close()
+
     check(not errors, "no page errors (%s)" % errors[:3])
     browser.close()
 

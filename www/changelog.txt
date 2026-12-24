@@ -27,6 +27,7 @@
 - [Added] Data log page: a "Reset columns" button rebuilds the column list from the sensors enabled now, dropping columns of removed or renamed sensors (applied on Save; the log starts a new file).
 - [Changed] "Create & Switch" with Timestamp in filename now names the file by the device's clock (NTP or RTC) instead of the time since boot when there is no DS1302.
 - [Changed] Change log rewritten: the 4.2 - 4.7 intermediate releases are now documented, and 4.0 - 4.1 are summarised under v4.0.0.
+- [Fixed] Marking text in a field and letting go of the mouse beside the window no longer closes the alert rule editor or "Add sensor", and a click beside them does not either once something is filled in.
 - [Fixed] Settings pages: when the device does not answer (busy, low memory), the page says so with a "Try again" button and Save stays off, instead of showing empty defaults that Save then wrote over the real sensors, exports or network settings.
 - [Fixed] Deleting a data log on the SD card from the Data log page now deletes that file (it asked the internal storage), a refused delete is reported as such, and a delete on the Files page always goes to the storage it was asked on.
 - [Added] Alerts: rules can be edited, deleted and snoozed for 1, 8 or 24 hours, the "Toast" action now shows as a notice on any open page of the web UI, and the bell opens the Alerts page and counts the rules firing.
