@@ -1490,7 +1490,7 @@ bool espnowAddNode(const uint8_t mac[6], uint8_t nodeId, const char* label,
         if (s_up && !peerExisted) esp_now_del_peer(mac);
         return false;
     }
-    nodeCfgNoteRename(was, now);     // its sensor listens for the label
+    nodeCfgNoteRename(true, was, now);     // its sensor listens for the label
     s_dirty = true;
     s_cfgMirrorGen = 0;
     s_fwMirrorGen  = 0;

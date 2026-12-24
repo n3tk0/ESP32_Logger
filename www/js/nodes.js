@@ -89,7 +89,7 @@ function ndIsProblem(n) {
   if (n.transport === "espnow") {
     return !n.online || (n.skew_s != null && Math.abs(n.skew_s) >= 60) || !!n.raw.warn;
   }
-  return !n.online;
+  return !n.online || !!n.raw.no_sensor || !!n.raw.conflict;
 }
 
 // ── Fetch + merge ───────────────────────────────────────────────────────────
@@ -284,7 +284,7 @@ function ndTroubleBadges(n) {
     return '<span class="badge warn" title="' + esc(ndT("nodes." + key + "Title", { name: n.name })) + '">' +
       esc(ndT("nodes." + key)) + "</span>";
   }
-  return (n.raw.no_sensor ? b("noSensor") : "") + (n.cfg && n.cfg.conflict ? b("nameConflict") : "");
+  return (n.raw.no_sensor ? b("noSensor") : "") + (n.raw.conflict ? b("nameConflict") : "");
 }
 
 // The config-state badge beside a row's name. It comes from the `cfg` the

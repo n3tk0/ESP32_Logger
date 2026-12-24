@@ -982,13 +982,15 @@ static bool downloadFw(const NodeFw::Offer& o, char* reason, size_t cap) {
     // Written down BEFORE finish(): from there on the next restart, whatever
     // causes it, runs the image. No record, no update — it is what stops a
     // sketch that does not hash to the offer from being fetched for ever.
+    const NodeFw::Staged prev = s_sync.fw;   // may say what the running sketch is
+    const bool recorded = err == nullptr;
     if (!err) {
         s_sync.fw.set(o.md5, o.attempt, fl.modeByte());
         if (!syncSave(s_sync)) err = "write_failed";
     }
     if (!err && !fl.finish()) err = fl.error();
-    if (err && s_sync.fw.any()) {
-        s_sync.fw.clear();
+    if (err && recorded) {
+        s_sync.fw = prev;
         syncSave(s_sync);
     }
     if (err) {

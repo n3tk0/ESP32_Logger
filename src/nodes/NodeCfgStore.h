@@ -78,8 +78,8 @@ void nodeCfgIngest(const char* node, JsonObjectConst body, JsonObject reply);
 
 /// A node reports under another name from now on. Kept for loop(), which
 /// makes the sensors follow (NodeCfgApi.cpp). Any task.
-void nodeCfgNoteRename(const char* from, const char* to);
-bool nodeCfgTakeRename(char from[nodecfg::NODE_NAME_MAX + 1], char to[nodecfg::NODE_NAME_MAX + 1]);
+void nodeCfgNoteRename(bool espnow, const char* from, const char* to);
+bool nodeCfgTakeRename(bool& espnow, char from[nodecfg::NODE_NAME_MAX + 1], char to[nodecfg::NODE_NAME_MAX + 1]);
 
 // ── ESP-NOW node (§5), all called from espnowIngestTick() ───────────────────
 

@@ -105,15 +105,16 @@ static Entry* alloc(bool espnow, const char* name, uint8_t id) {
 
 // Carried out by loop(): the sensor list is platform_config.json, too big a
 // document to edit from the web task in the middle of a node's POST.
-struct Renamed { char from[NODE_NAME_MAX + 1], to[NODE_NAME_MAX + 1]; };
+struct Renamed { bool espnow; char from[NODE_NAME_MAX + 1], to[NODE_NAME_MAX + 1]; };
 static Renamed  s_renamed[4];
 static uint8_t  s_renamedN = 0;
 static portMUX_TYPE s_renMux = portMUX_INITIALIZER_UNLOCKED;
 
-void nodeCfgNoteRename(const char* from, const char* to) {
+void nodeCfgNoteRename(bool espnow, const char* from, const char* to) {
     if (!from || !to || !*from || !*to || strcmp(from, to) == 0) return;
     taskENTER_CRITICAL(&s_renMux);
     if (s_renamedN < 4) {
+        s_renamed[s_renamedN].espnow = espnow;
         copyStr(s_renamed[s_renamedN].from, sizeof(Renamed::from), from);
         copyStr(s_renamed[s_renamedN].to, sizeof(Renamed::to), to);
         s_renamedN++;
@@ -121,10 +122,11 @@ void nodeCfgNoteRename(const char* from, const char* to) {
     taskEXIT_CRITICAL(&s_renMux);
 }
 
-bool nodeCfgTakeRename(char from[NODE_NAME_MAX + 1], char to[NODE_NAME_MAX + 1]) {
+bool nodeCfgTakeRename(bool& espnow, char from[NODE_NAME_MAX + 1], char to[NODE_NAME_MAX + 1]) {
     taskENTER_CRITICAL(&s_renMux);
     const bool have = s_renamedN > 0;
     if (have) {
+        espnow = s_renamed[0].espnow;
         memcpy(from, s_renamed[0].from, sizeof(Renamed::from));
         memcpy(to, s_renamed[0].to, sizeof(Renamed::to));
         memmove(&s_renamed[0], &s_renamed[1], sizeof(Renamed) * (size_t)(--s_renamedN));
@@ -438,7 +440,7 @@ void nodeCfgIngest(const char* node, JsonObjectConst body, JsonObject reply) {
             MutexGuard g(fsMutex, pdMS_TO_TICKS(2000));
             if (fsMutex && !g.isLocked()) break;
             if (LittleFS.rename(from, to)) {
-                nodeCfgNoteRename(x.name, node);
+                nodeCfgNoteRename(false, x.name, node);
                 copyStr(x.name, sizeof(x.name), node);
                 e = &x;
             }

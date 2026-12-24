@@ -21,6 +21,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>   // strncasecmp
 
 #include "src/nodecfg/NodeConfig.h"
 
@@ -434,7 +435,7 @@ static inline bool sameOrigin(const char* origin, const char* host) {
     size_t ol = strlen(o), hl = strlen(host);
     if (ol > 3 && strcmp(o + ol - 3, ":80") == 0) ol -= 3;
     if (hl > 3 && strcmp(host + hl - 3, ":80") == 0) hl -= 3;
-    return ol == hl && strncmp(o, host, ol) == 0;
+    return ol == hl && strncasecmp(o, host, ol) == 0;   // host names have no case
 }
 
 /// §4.5: swap net.next into net, keeping the old network as next so a

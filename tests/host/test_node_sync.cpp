@@ -532,6 +532,7 @@ static void test_a_post_from_another_site_is_not_the_page() {
     CHECK(sameOrigin(nullptr, "192.168.1.9"));
     CHECK(sameOrigin("http://192.168.1.9", "192.168.1.9"));
     CHECK(sameOrigin("http://192.168.1.9:80", "192.168.1.9"));
+    CHECK(sameOrigin("http://node-1234.local", "Node-1234.local"));
     CHECK(!sameOrigin("http://192.168.1.90", "192.168.1.9"));
     CHECK(!sameOrigin("https://evil.example", "192.168.1.9"));
     CHECK(!sameOrigin("null", "192.168.1.9"));

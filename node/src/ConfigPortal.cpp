@@ -681,6 +681,13 @@ static void handleUpdateDone() {
 static void fwRestartIfDue() {
     if (s_fwStaged && millis() - s_fwStagedAt >= kFwRestartDelayMs) {
         LOGLN("[portal] restarting into the new firmware");
+        // The record of the collector's last image is about a sketch that is
+        // being replaced; kept, the next boot reports that one as not applied.
+        SyncState ss;
+        if (syncLoad(ss) && ss.fw.any()) {
+            ss.fw.clear();
+            syncSave(ss);
+        }
         delay(50);
         nodeRestart();
     }

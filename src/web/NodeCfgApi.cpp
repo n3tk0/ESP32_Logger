@@ -238,18 +238,21 @@ static bool sensorsFollow(const char* from, const char* to) {
     auto nodeOf = [](JsonObjectConst s) -> const char* {
         return strcmp(s["type"] | "", "remote") ? "" : (s["node"] | (s["id"] | ""));
     };
-    // A sensor for the new name is already there: a second would only
-    // report every reading twice.
+    // A sensor for the new name is already there: a second would only report
+    // every reading twice. Or an earlier try wrote the file and then could not
+    // get configMutex — so the running plugins below are seen to either way.
+    bool have = false, any = false;
     for (JsonObjectConst s : sensors)
-        if (strcmp(nodeOf(s), to) == 0) return true;
-    bool any = false;
-    for (JsonObject s : sensors) {
-        if (strcmp(nodeOf(s), from) != 0) continue;
-        s["node"] = to;
-        any = true;
+        if (strcmp(nodeOf(s), to) == 0) have = true;
+    if (!have) {
+        for (JsonObject s : sensors) {
+            if (strcmp(nodeOf(s), from) != 0) continue;
+            s["node"] = to;
+            any = true;
+        }
+        if (!any) return true;
+        if (!jsonToFileAtomic(*cfs, PATH, doc.as<JsonVariantConst>(), fsMutex)) return false;
     }
-    if (!any) return true;
-    if (!jsonToFileAtomic(*cfs, PATH, doc.as<JsonVariantConst>(), fsMutex)) return false;
     {
         // SensorTask reads the plugins under this.
         MutexGuard g(configMutex, pdMS_TO_TICKS(3000));
@@ -270,10 +273,13 @@ static void renameTick() {
     static uint8_t  tries = 0;            // left for the rename in hand, 0 = none
     static uint32_t nextMs = 0;
     if (!tries) {
-        if (!nodeCfgTakeRename(from, to)) return;
+        bool espnow = false;
+        if (!nodeCfgTakeRename(espnow, from, to)) return;
         tries  = 6;
         nextMs = millis();
-        nodeFwRenamed(from, to);
+        // An ESP-NOW node's firmware target goes by its number. A WiFi node may
+        // carry the same name, and its target is not this one's to move.
+        if (!espnow) nodeFwRenamed(from, to);
     }
     if ((int32_t)(millis() - nextMs) < 0) return;
     if (sensorsFollow(from, to)) {
