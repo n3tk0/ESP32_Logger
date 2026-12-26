@@ -1519,11 +1519,12 @@
   // ── Conditions ─────────────────────────────────────────────────────────────
   // A rule has one to three, all of which must hold: `expr` and the ones in
   // `and`. Each compares a reading ("above 70") or how far it has moved within
-  // `window_s` ("drop": below the highest value in that time).
+  // `window_s` ("drop": below the highest value in that time). "quiet" is about
+  // the whole sensor: no metric, and `value` minutes without any reading.
   var ALERT_MAX_CONDS = 3;   // mirrors firmware ALERT_MAX_CONDS
   var ALERT_WINDOWS = [1800, 3600, 10800];
   var ALERT_OPS = { ">": "opAbove", ">=": "opAtOrAbove", "<": "opBelow", "<=": "opAtOrBelow", "==": "opEquals",
-                    drop: "opDrop", rise: "opRise" };
+                    drop: "opDrop", rise: "opRise", quiet: "opQuiet" };
   // Ready-made rules. The pressure limits are the Met Office's "falling" (1.6)
   // and "falling quickly" (3.6 hPa in three hours). The fall comes before the
   // storm; the cold, damp air comes with it.
@@ -1552,6 +1553,8 @@
     { name: "iceOutside", conds: [
       { metric: "temperature", op: "<", value: 1 },
       { metric: "humidity", op: ">", value: 85 }] },
+    { name: "nodeSilent", conds: [
+      { metric: "", op: "quiet", value: 30 }] },
   ];
 
   function _ruleConds(rule) { return rule && rule.expr ? [rule.expr].concat(rule.and || []) : []; }
@@ -1559,7 +1562,13 @@
   function _windowText(s) {
     return s % 3600 ? ieT("iotExt.windowMin", { n: Math.round(s / 60) }) : ieT("iotExt.windowHours", { n: s / 3600 });
   }
+  function _quietText(min) {
+    min = min < 10 ? Math.round(min * 10) / 10 : Math.round(min);
+    return ieT("iotExt.condQuiet", { w: min < 120 ? ieT("iotExt.windowMin", { n: min })
+                                                 : ieT("iotExt.windowHours", { n: Math.round(min / 6) / 10 }) });
+  }
   function _condText(c) {
+    if (c.op === "quiet") return _quietText(c.value);
     var u = ovUnit(c.metric, ""), v = c.value + (u ? " " + u : "");
     return ovMetricLabel(c.metric) + " " + (_isChange(c.op)
       ? ieT(c.op === "drop" ? "iotExt.condDrop" : "iotExt.condRise", { v: v, w: _windowText(c.window_s) })
@@ -1572,12 +1581,12 @@
     }).join(" + ");
   }
   // The sensor a ready-made rule starts with: one that has what it asks for,
-  // the one outside, or `inside`, if its name or type tells.
+  // the one outside, or `inside`, if its name or type tells. No metric: any.
   function _readySensor(sensors, metric, all, inside) {
     var best = "", top = -1;
     sensors.forEach(function (s) {
       var has = s.metrics || [];
-      if (has.indexOf(metric) === -1 || s.enabled === false) return;
+      if ((metric && has.indexOf(metric) === -1) || s.enabled === false) return;
       var out = (/out|garden|yard|balcon|terrac|вън|двор|градин|балкон|терас/i.test(s.id + " " + (s.name || "")) ? 8 : 0) +
                 (s.type === "remote" ? 4 : 0);
       var n = (inside ? 12 - out : out) +
@@ -1660,8 +1669,10 @@
           '<label class="rc-within"><span>' + esc(ieT("iotExt.within")) + '</span>' + sel("rc-window", "iotExt.within") + '</label></div>';
       var q = function (cls) { return row.querySelector("." + cls); };
       function show() {
+        var quiet = q("rc-op").value === "quiet";
+        row.classList.toggle("quiet", quiet);          // about the sensor, not one metric
         q("rc-within").hidden = !_isChange(q("rc-op").value);
-        q("rc-unit").textContent = ovUnit(q("rc-metric").value, "");
+        q("rc-unit").textContent = quiet ? ieT("iotExt.unitMin") : ovUnit(q("rc-metric").value, "");
       }
       function fillMetrics(keep) {
         var s = sensors.filter(function (x) { return x.id === q("rc-sensor").value; })[0];
@@ -1758,10 +1769,13 @@
       var get = function (cls) { return row.querySelector("." + cls).value; };
       var c = { sensor: get("rc-sensor"), metric: get("rc-metric"), op: get("rc-op"), value: +get("rc-value") };
       if (_isChange(c.op)) c.window_s = +get("rc-window");
+      if (c.op === "quiet") c.metric = "";
       if (!wrong) {
-        wrong = !c.sensor || !c.metric ? "iotExt.pickSensorAndMetric"
+        wrong = !c.sensor ? (c.op === "quiet" ? "iotExt.pickSensor" : "iotExt.pickSensorAndMetric")
+              : !c.metric && c.op !== "quiet" ? "iotExt.pickSensorAndMetric"
               : get("rc-value") === "" || isNaN(c.value) ? "iotExt.enterNumericThreshold"
-              : _isChange(c.op) && c.value <= 0 ? "iotExt.changeAboveZero" : "";
+              : _isChange(c.op) && c.value <= 0 ? "iotExt.changeAboveZero"
+              : c.op === "quiet" && c.value < 1 ? "iotExt.quietAboveZero" : "";
       }
       return c;
     });
@@ -1793,7 +1807,7 @@
       }
       if (rules.length >= ALERT_MAX_RULES) throw new Error(ieT("iotExt.ruleLimitReachedShort", { n: ALERT_MAX_RULES }));
       // id must fit the firmware's 23 bytes: short slug + base36 suffix
-      var slug = (name || conds[0].metric).toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 9);
+      var slug = (name || conds[0].metric || conds[0].op).toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 9);
       rules.push({
         id: (slug || "rule") + "_" + Date.now().toString(36).slice(-5),
         name: fields.name, enabled: true, snooze_until: 0,
@@ -1892,6 +1906,16 @@
     return d.toDateString() === new Date().toDateString() ? t : two(d.getDate()) + "." + two(d.getMonth() + 1) + " " + t;
   }
 
+  // The date and time of a past alert, today's too: "26.12 10:14", and with the
+  // year when it is not this one.
+  function _stamp(ts) {
+    if (!ts) return "";
+    var d = new Date(ts * 1000), two = function (n) { return (n < 10 ? "0" : "") + n; };
+    return two(d.getDate()) + "." + two(d.getMonth() + 1) +
+      (d.getFullYear() !== new Date().getFullYear() ? "." + d.getFullYear() : "") +
+      " " + two(d.getHours()) + ":" + two(d.getMinutes());
+  }
+
   // ── Alerts in the browser ──────────────────────────────────────────────────
   // A rule with the browser action leaves a notice on the device, which hands
   // each one out once (GET /api/alerts/toasts). Asked for while a page is in
@@ -1942,6 +1966,7 @@
     if (a.changed || conds.length !== vals.length) return String(Math.round(a.value * 100) / 100);
     var plain = conds.length === 1 && !_isChange(conds[0].op);
     return conds.map(function (c, i) {
+      if (c.op === "quiet") return _quietText(vals[i]);
       // A change keeps its tenths: a storm is a fall of 3.6 hPa, not of 4.
       var u = ovUnit(c.metric, "");
       var t = (_isChange(c.op) ? Math.round(vals[i] * 10) / 10 : ovFmtValue(c.metric, vals[i])) + (u ? " " + u : "");
@@ -1960,7 +1985,7 @@
   function _alertFeedRow(h) {
     if (!h) return "";
     return '<div class="alert-feed-row">' +
-      '<span class="af-time">' + esc(_relTime(h.ts)) + '</span>' +
+      '<span class="af-time"><span class="af-at">' + esc(_stamp(h.ts)) + '</span> ' + esc(_relTime(h.ts)) + '</span>' +
       '<div><div class="af-name">' + esc(_ruleName(h.rule_id)) + '</div>' +
         '<div class="af-val">' + esc(_alertValueText(h)) + '</div></div>' +
       '<span class="badge ' + (h.outcome === "fired" ? "err" : "dim") + '">' + esc(_outcomeText(h.outcome)) + '</span>' +

@@ -115,8 +115,9 @@ bool AlertEngine::begin(fs::FS& fs, const char* path) {
 // Whether these conditions can ever be met.
 static bool canHold(const AlertCond* c, int n) {
     for (int i = 0; i < n; i++)
-        if (c[i].op == AOP_NEVER || !c[i].sensor[0] || !c[i].metric[0] ||
-            (alertOpIsChange(c[i].op) && !(c[i].value > 0.0f))) return false;
+        if (c[i].op == AOP_NEVER || !c[i].sensor[0] ||
+            (!c[i].metric[0] && c[i].op != AOP_QUIET) ||
+            ((alertOpIsChange(c[i].op) || c[i].op == AOP_QUIET) && !(c[i].value > 0.0f))) return false;
     return true;
 }
 
@@ -202,6 +203,7 @@ static void parseCond(JsonObjectConst o, AlertCond& c) {
     strncpy(c.metric, o["metric"] | "", sizeof(c.metric) - 1);
     c.op    = alertOpParse(o["op"] | ">");
     c.value = o["value"] | 0.0f;
+    if (c.op == AOP_QUIET) c.metric[0] = '\0';   // any of them is a sign of life
     if (alertOpIsChange(c.op)) {
         const uint32_t w = o["window_s"] | ALERT_MAX_WINDOW_S;
         c.windowS = (uint16_t)(w < ALERT_SLOT_S         ? ALERT_SLOT_S
@@ -366,24 +368,11 @@ void AlertEngine::evaluate(const SensorReading& r, uint32_t nowTs) {
             bool own = false, all = true;
             for (int c = 0; c < rule.conds; c++) {
                 AlertCond& k = rule.cond[c];
-                if (k.is(r.sensorId, r.metric)) { k.feed(r.value, nowTs, trend); own = true; }
+                if (k.op == AOP_QUIET) { if (strcmp(k.sensor, r.sensorId) == 0) k.heard(); }
+                else if (k.is(r.sensorId, r.metric)) { k.feed(r.value, nowTs, trend); own = true; }
                 if (!k.holds(nowTs)) all = false;
             }
-            if (!rule.enabled) continue;
-            if (rule.snooze_until && nowTs < rule.snooze_until) continue;
-
-            if (!all) {
-                rule.condFirstMetTs = 0;
-                rule.firing         = false;
-            } else if (own) {
-                if (rule.condFirstMetTs == 0) rule.condFirstMetTs = nowTs;
-                if (!rule.firing &&
-                    alertSecs(nowTs, rule.condFirstMetTs) >= (int64_t)rule.duration_s) {
-                    rule.firing      = true;
-                    rule.lastFiredTs = nowTs;
-                    _dispatch(rule, nowTs);
-                }
-            }
+            _settle(rule, all, own, nowTs);
         }
 
         stagedCount = _pendingMqttCount;
@@ -392,11 +381,71 @@ void AlertEngine::evaluate(const SensorReading& r, uint32_t nowTs) {
         _pendingMqttCount = 0;
     } // _mutex released
 
+    _sendMqtt(stagedMqtt, stagedCount);
+}
+
+// ---------------------------------------------------------------------------
+void AlertEngine::tick(uint32_t nowMs, uint32_t nowTs) {
+    if (!_mutex || nowMs - _lastTickMs < ALERT_TICK_MS) return;
+
+    SensorReading stagedMqtt[PENDING_MQTT_MAX];   // as in evaluate()
+    int           stagedCount = 0;
+    {
+        MutexGuard g(_mutex, pdMS_TO_TICKS(5));
+        if (!g.isLocked()) return;                // the next turn makes up for it
+
+        const uint32_t s = (nowMs - _lastTickMs) / 1000;
+        _lastTickMs += s * 1000;
+        if (nowTs < 1000000000u) return;          // no clock yet
+
+        _pendingMqtt      = stagedMqtt;
+        _pendingMqttCount = 0;
+        for (int i = 0; i < _ruleCount; i++) {
+            Rule& rule = _rules[i];
+            bool quiet = false, all = true;
+            for (int c = 0; c < rule.conds; c++) {
+                AlertCond& k = rule.cond[c];
+                if (k.op == AOP_QUIET) { k.addQuiet(s); quiet = true; }
+                if (!k.holds(nowTs)) all = false;
+            }
+            if (quiet) _settle(rule, all, true, nowTs);
+        }
+        stagedCount       = _pendingMqttCount;
+        _pendingMqtt      = nullptr;
+        _pendingMqttCount = 0;
+    } // _mutex released
+    _sendMqtt(stagedMqtt, stagedCount);
+}
+
+// ---------------------------------------------------------------------------
+// End the rule's alert, or raise it once `all` its conditions have held long
+// enough. Only news about one of its own sensors may raise it (`mayStart`).
+// Caller holds _mutex.
+void AlertEngine::_settle(Rule& rule, bool all, bool mayStart, uint32_t nowTs) {
+    if (!rule.enabled) return;
+    if (rule.snooze_until && nowTs < rule.snooze_until) return;
+    if (!all) {
+        rule.condFirstMetTs = 0;
+        rule.firing         = false;
+        return;
+    }
+    if (!mayStart) return;
+    if (rule.condFirstMetTs == 0) rule.condFirstMetTs = nowTs;
+    if (!rule.firing && alertSecs(nowTs, rule.condFirstMetTs) >= (int64_t)rule.duration_s) {
+        rule.firing      = true;
+        rule.lastFiredTs = nowTs;
+        _dispatch(rule, nowTs);
+    }
+}
+
+// Handed to ExportTask, which owns the MQTT connection.
+void AlertEngine::_sendMqtt(const SensorReading* staged, int n) {
 #ifdef EXPORT_MQTT_ENABLED
-    // Handed to ExportTask, which owns the MQTT connection.
-    for (int i = 0; g_mqttExporter && i < stagedCount; i++)
-        if (!g_mqttExporter->queueAlert(stagedMqtt[i]))
+    for (int i = 0; g_mqttExporter && i < n; i++)
+        if (!g_mqttExporter->queueAlert(staged[i]))
             Log.println("[AlertEngine] MQTT alert not queued");
+#else
+    (void)staged; (void)n;
 #endif
 }
 

@@ -1380,6 +1380,8 @@ select.input { appearance:none; background-image:url("data:image/svg+xml;utf8,<s
 .rule-cond { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:8px; align-items:center;
   border:1px solid var(--border); border-radius:var(--radius-sm); padding:10px; }
 .rule-cond .input { min-width:0; box-sizing:border-box; }
+.rule-cond.quiet .rc-metric { display:none; }
+.rule-cond.quiet .rc-sensor { grid-column:span 2; }
 .rc-test { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .rc-op { flex:1 1 150px; }
 .rc-value { width:90px; }
@@ -1414,6 +1416,8 @@ select.input { appearance:none; background-image:url("data:image/svg+xml;utf8,<s
   font-size:12px;
 }
 .alert-feed-row:last-child { border-bottom:0; }
+.alert-feed-row .af-time { min-width:13ch; }
+.af-at { display:block; color:var(--text); white-space:nowrap; }
 .af-name { font-weight:600; }
 .af-val  { font-family:var(--mono); color:var(--err); font-size:11px; }
 

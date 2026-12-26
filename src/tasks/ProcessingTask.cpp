@@ -79,6 +79,10 @@ void processingTaskFunc(void* /*param*/) {
         HeaterModule::instance().tick(millis());
 #endif
 
+        // Here for the same reason: "no data from this sensor" has to be raised
+        // with no reading to raise it. It looks at the rules every ten seconds.
+        alertEngine.tick(millis(), (uint32_t)time(nullptr));
+
         // Block up to 100ms waiting for a reading
         if (xQueueReceive(sensorQueue, &r, pdMS_TO_TICKS(100)) != pdTRUE) {
             continue;
