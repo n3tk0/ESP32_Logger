@@ -97,6 +97,11 @@ inline void kdAlertMovedText(char* out, size_t n, bool drop, float by, int decim
 /// And for a sensor that has gone silent: "no data for 42 min".
 inline void kdAlertQuietText(char* out, size_t n, float minutes) {
     const unsigned mins = minutes > 0.0f ? (unsigned)minutes : 0u;
+    const unsigned tenth = minutes > 0.0f && mins < 10 ? (unsigned)((minutes - (float)mins) * 10.0f) : 0u;
+    if (tenth) {        // "1.5 min": only short ones say more than whole minutes
+        snprintf(out, n, "%s %u.%u %s", KD_T("no data for", "няма данни от"), mins, tenth, KD_T("min", "мин"));
+        return;
+    }
     const bool hours = mins >= 120;
     snprintf(out, n, "%s %u %s", KD_T("no data for", "няма данни от"), hours ? mins / 60 : mins,
              hours ? KD_T("h", "ч") : KD_T("min", "мин"));

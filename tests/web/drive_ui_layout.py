@@ -6,6 +6,7 @@ and the words a rule, a file and an "Auto" card use.
 """
 import json
 import os
+import re
 import sys
 import time
 
@@ -106,6 +107,8 @@ with sync_playwright() as pw:
     pg = opened("/#alerts")
     names = pg.locator("#al-history .af-name").all_inner_texts()
     check(names == ["Dust in the street, long name"] * 2 + ["gone_1"], "the history names the rule, a deleted one by its id (%s)" % names)
+    at = pg.locator("#al-history .af-time").first.inner_text()
+    check(re.match(r"\d\d\.\d\d(\.\d{4})? \d\d:\d\d\s+\S", at), "with the date and time of each, and how long ago it was (%r)" % at)
     check(pg.locator("#al-history .af-val").first.inner_text() == "31.2 µg/m³", "and gives the value its unit")
     check(pg.locator("#al-history .af-val").nth(1).inner_text() == "61.24", "but not to one from before the rule changed its metric")
     check(pg.locator(".ar-expr").inner_text() == "street · PM2.5 > 25 µg/m³ · for 60 s", "a rule reads as a sentence")

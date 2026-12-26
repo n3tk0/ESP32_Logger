@@ -123,6 +123,7 @@ struct AlertCond {
     float    last       = 0.0f;     ///< the reading, or how far it has moved
     uint32_t seenTs     = 0;        ///< when `last` was measured; 0 for never
     uint32_t quietS     = 0;        ///< for AOP_QUIET: seconds without a reading
+    bool     fresh      = true;     ///< and a reading since the last count
 
     bool is(const char* s, const char* m) const {
         return !strcmp(sensor, s) && !strcmp(metric, m);
@@ -170,11 +171,14 @@ struct AlertCond {
     /// AOP_QUIET is about the whole sensor: `metric` is empty, `value` and
     /// `last` are in minutes. The silence is counted and not worked out from
     /// stamps: those are the sensor's own, and the clock may be set meanwhile.
-    void heard() { quietS = 0; last = 0.0f; met = false; }
+    void heard() { quietS = 0; last = 0.0f; met = false; fresh = true; }
 
+    /// The seconds since the last count are partly from before the reading, so
+    /// the first ones after it are left out: up to a tick late, never early.
     void addQuiet(uint32_t seconds) {
+        if (fresh) { fresh = false; return; }
         quietS = seconds > UINT32_MAX - quietS ? UINT32_MAX : quietS + seconds;
-        last   = (float)(quietS / 60);
+        last   = (float)quietS / 60.0f;
         met    = value > 0.0f && (float)quietS >= value * 60.0f;
     }
 

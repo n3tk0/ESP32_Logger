@@ -386,23 +386,26 @@ static void test_a_silent_sensor_raises_an_alert() {
     AlertShown s[1];
     run(e, 0, 1200);
     feed(e, "out", "humidity", 50, T0 + 1200);         // any of its readings will do
-    run(e, 1200, 1200 + 1790);
-    feed(e, "in", "humidity", 50, T0 + 2990);          // another sensor's will not
+    run(e, 1200, 1200 + 1800);                         // the first ten seconds are not counted
+    feed(e, "in", "humidity", 50, T0 + 3000);          // another sensor's will not
     CHECK_EQ(toasts(e), 0);
-    CHECK_EQ(e.showing(T0 + 2990, s, 1), 0);
-    run(e, 2990, 3000);
+    CHECK_EQ(e.showing(T0 + 3000, s, 1), 0);
+    run(e, 3000, 3010);
     AlertToast t;
     CHECK_EQ(toasts(e, &t), 1);
     CHECK(t.values.n == 1 && t.values.v[0] == 30.0f);
-    run(e, 3000, 3000 + 4 * ALERT_STALE_S);            // said once, and it stays up
-    feed(e, "in", "humidity", 50, T0 + 3000 + 4 * ALERT_STALE_S);
+    run(e, 3010, 3010 + 4 * ALERT_STALE_S);            // said once, and it stays up
+    feed(e, "in", "humidity", 50, T0 + 3010 + 4 * ALERT_STALE_S);
     CHECK_EQ(toasts(e), 0);
-    CHECK_EQ(e.showing(T0 + 3000 + 4 * ALERT_STALE_S, s, 1), 1);
+    CHECK_EQ(e.showing(T0 + 3010 + 4 * ALERT_STALE_S, s, 1), 1);
     CHECK(s[0].cond.last == 30.0f + 4 * ALERT_STALE_S / 60);
-    const uint32_t back = 3000 + 4 * ALERT_STALE_S + 5;
+    const uint32_t back = 3010 + 4 * ALERT_STALE_S + 9;
     feed(e, "out", "temperature", 5, T0 + back);
     CHECK_EQ(e.showing(T0 + back, s, 1), 0);           // over with the first reading
-    run(e, back, back + 1800);
+    e.tick((back + 1) * 1000u, T0 + back + 1);         // a second later the count comes round:
+    run(e, back + 1, back + 1791);                     // not ten seconds of silence, but one
+    CHECK_EQ(toasts(e), 0);
+    run(e, back + 1791, back + 1801);
     CHECK_EQ(toasts(e), 1);                            // and a second silence is news
 }
 
@@ -412,9 +415,9 @@ static void test_silence_and_the_clocks() {
     for (uint32_t s = 10; s <= 7200; s += 10) e.tick(s * 1000u, s);   // no clock yet
     e.tick(7210 * 1000u, T0);
     CHECK_EQ(toasts(e), 0);                            // no reading was let in either
-    run(e, 7210, 7210 + 1780);
+    run(e, 7210, 7210 + 1790);
     CHECK_EQ(toasts(e), 0);
-    run(e, 7210 + 1780, 7210 + 1800);
+    run(e, 7210 + 1790, 7210 + 1800);
     CHECK_EQ(toasts(e), 1);
     // millis() rolls over in the middle, and the clock is set a day on.
     AlertEngine w; w.begin(g_fs);
@@ -422,9 +425,9 @@ static void test_silence_and_the_clocks() {
     w.tick(ms, T0);                                    // up for 49 days by now
     setRules(w, SILENT);
     feed(w, "out", "humidity", 50, T0);
-    for (uint32_t s = 10; s <= 1790; s += 10) w.tick(ms + s * 1000u, T0 + s + (s > 900 ? 86400 : 0));
+    for (uint32_t s = 10; s <= 1800; s += 10) w.tick(ms + s * 1000u, T0 + s + (s > 900 ? 86400 : 0));
     CHECK_EQ(toasts(w), 0);
-    w.tick(ms + 1800000u, T0 + 86400 + 1800);
+    w.tick(ms + 1810000u, T0 + 86400 + 1810);
     CHECK_EQ(toasts(w), 1);
 }
 
@@ -437,10 +440,10 @@ static void test_silence_in_rules() {
     run(e, 0, 1200);
     // Another rule being added does not start the count again.
     CHECK(setRules(e, (std::string(SILENT) + "," + HOT).c_str()));
-    run(e, 1200, 1800);
+    run(e, 1200, 1810);
     CHECK_EQ(toasts(e), 1);
     CHECK(e.snooze("q", T0 + 3600));
-    run(e, 1800, 3590);
+    run(e, 1810, 3590);
     CHECK_EQ(toasts(e), 0);
     run(e, 3590, 3600);
     CHECK_EQ(toasts(e), 1);                            // still silent when the snooze ends

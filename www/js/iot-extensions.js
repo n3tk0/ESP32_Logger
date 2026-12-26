@@ -1563,7 +1563,8 @@
     return s % 3600 ? ieT("iotExt.windowMin", { n: Math.round(s / 60) }) : ieT("iotExt.windowHours", { n: s / 3600 });
   }
   function _quietText(min) {
-    return ieT("iotExt.condQuiet", { w: min < 120 ? ieT("iotExt.windowMin", { n: Math.round(min * 10) / 10 })
+    min = min < 10 ? Math.round(min * 10) / 10 : Math.round(min);
+    return ieT("iotExt.condQuiet", { w: min < 120 ? ieT("iotExt.windowMin", { n: min })
                                                  : ieT("iotExt.windowHours", { n: Math.round(min / 6) / 10 }) });
   }
   function _condText(c) {
@@ -1905,6 +1906,16 @@
     return d.toDateString() === new Date().toDateString() ? t : two(d.getDate()) + "." + two(d.getMonth() + 1) + " " + t;
   }
 
+  // The date and time of a past alert, today's too: "26.12 10:14", and with the
+  // year when it is not this one.
+  function _stamp(ts) {
+    if (!ts) return "";
+    var d = new Date(ts * 1000), two = function (n) { return (n < 10 ? "0" : "") + n; };
+    return two(d.getDate()) + "." + two(d.getMonth() + 1) +
+      (d.getFullYear() !== new Date().getFullYear() ? "." + d.getFullYear() : "") +
+      " " + two(d.getHours()) + ":" + two(d.getMinutes());
+  }
+
   // ── Alerts in the browser ──────────────────────────────────────────────────
   // A rule with the browser action leaves a notice on the device, which hands
   // each one out once (GET /api/alerts/toasts). Asked for while a page is in
@@ -1974,7 +1985,7 @@
   function _alertFeedRow(h) {
     if (!h) return "";
     return '<div class="alert-feed-row">' +
-      '<span class="af-time">' + esc(_relTime(h.ts)) + '</span>' +
+      '<span class="af-time"><span class="af-at">' + esc(_stamp(h.ts)) + '</span> ' + esc(_relTime(h.ts)) + '</span>' +
       '<div><div class="af-name">' + esc(_ruleName(h.rule_id)) + '</div>' +
         '<div class="af-val">' + esc(_alertValueText(h)) + '</div></div>' +
       '<span class="badge ' + (h.outcome === "fired" ? "err" : "dim") + '">' + esc(_outcomeText(h.outcome)) + '</span>' +

@@ -34,6 +34,7 @@
 - [Added] Alerts: rules can be edited, deleted and snoozed for 1, 8 or 24 hours, the "Toast" action now shows as a notice on any open page of the web UI, and the bell opens the Alerts page and counts the rules firing.
 - [Added] Alerts: a rule can watch for a change ("pressure falls by 3.6 hPa in 3 h") and combine up to three conditions that must hold together. Seven ready-made rules fill themselves in from your sensors: Storm coming, Storm is here, Air the room, Damp indoors, Close the windows, Dry air and Ice possible; adjust their numbers to your place.
 - [Added] Alerts: a rule can watch for silence: "no data for 30 min" from a sensor or a node, with a ready-made rule "Node is silent". It fires with no reading coming in, ends by itself when the sensor is heard again, and counts from zero after the Collector restarts.
+- [Changed] Alerts: the history gives the date and time of each alert, not only how long ago it was.
 - [Added] Alerts: a rule with "Kindle" ticked shows its name and reading in a black strip across the top of the Kindle page while it holds. Update the Kindle script too.
 - [Fixed] Sensors page: a node's slower metric (e.g. PM2.5 every few minutes) is no longer marked stale, "no answer" is told apart from "no sensors", and the sparklines are loaded together in one or two requests.
 - [Fixed] Nodes page: Refresh keeps unsaved edits and the last list when the device does not answer.
