@@ -7,7 +7,8 @@
 // tests/host/test_alert_engine.cpp drives it as AlertEngine does.
 //
 // A condition compares either the reading itself ("humidity above 70") or how
-// far it has moved within a window ("pressure down by 3.6 over 3 h").
+// far it has moved within a window ("pressure down by 3.6 over 3 h"), or how
+// long its sensor has been silent ("no data for 30 min").
 //
 // THE MOVE IS MEASURED FROM THE HIGHEST (OR LOWEST) POINT IN THE WINDOW, not
 // from its far end. The pressure jumps up by a few hPa as a storm's gust front
@@ -30,13 +31,14 @@ constexpr uint32_t ALERT_MAX_WINDOW_S = (ALERT_SLOTS - 1) * ALERT_SLOT_S;
 /// two of its own intervals (AlertCond::holds).
 constexpr int32_t  ALERT_STALE_S      = 5400;
 
-enum AlertOp : uint8_t { AOP_NEVER, AOP_GT, AOP_LT, AOP_GE, AOP_LE, AOP_EQ, AOP_DROP, AOP_RISE };
+enum AlertOp : uint8_t { AOP_NEVER, AOP_GT, AOP_LT, AOP_GE, AOP_LE, AOP_EQ, AOP_DROP, AOP_RISE,
+                         AOP_QUIET };
 
-constexpr const char* ALERT_OP_NAMES[] = { "", ">", "<", ">=", "<=", "==", "drop", "rise" };
+constexpr const char* ALERT_OP_NAMES[] = { "", ">", "<", ">=", "<=", "==", "drop", "rise", "quiet" };
 
 /// An operator nobody knows stays a condition that never holds.
 inline AlertOp alertOpParse(const char* s) {
-    for (int i = AOP_GT; i <= AOP_RISE; i++)
+    for (int i = AOP_GT; i <= AOP_QUIET; i++)
         if (strcmp(s, ALERT_OP_NAMES[i]) == 0) return (AlertOp)i;
     return AOP_NEVER;
 }
@@ -120,6 +122,7 @@ struct AlertCond {
     float    value      = 0.0f;
     float    last       = 0.0f;     ///< the reading, or how far it has moved
     uint32_t seenTs     = 0;        ///< when `last` was measured; 0 for never
+    uint32_t quietS     = 0;        ///< for AOP_QUIET: seconds without a reading
 
     bool is(const char* s, const char* m) const {
         return !strcmp(sensor, s) && !strcmp(metric, m);
@@ -164,7 +167,19 @@ struct AlertCond {
         }
     }
 
+    /// AOP_QUIET is about the whole sensor: `metric` is empty, `value` and
+    /// `last` are in minutes. The silence is counted and not worked out from
+    /// stamps: those are the sensor's own, and the clock may be set meanwhile.
+    void heard() { quietS = 0; last = 0.0f; met = false; }
+
+    void addQuiet(uint32_t seconds) {
+        quietS = seconds > UINT32_MAX - quietS ? UINT32_MAX : quietS + seconds;
+        last   = (float)(quietS / 60);
+        met    = value > 0.0f && (float)quietS >= value * 60.0f;
+    }
+
     bool holds(uint32_t now) const {
+        if (op == AOP_QUIET) return met;     // silence does not go stale
         const int32_t two = 2 * (int32_t)gapS;
         return met && seenTs && alertSecs(now, seenTs) <= (two > ALERT_STALE_S ? two : ALERT_STALE_S);
     }

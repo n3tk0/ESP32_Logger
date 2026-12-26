@@ -370,6 +370,90 @@ static void test_what_the_kindle_shows() {
     CHECK_EQ(e.showing(T0 + 1 + ALERT_STALE_S + 1, s, 2), 0);
 }
 
+// "No data for 30 min": raised by tick(), with nothing coming in at all.
+static const char SILENT[] =
+    "{\"id\":\"q\",\"name\":\"Node is silent\",\"enabled\":true,\"actions\":[\"toast\",\"kindle\"],"
+    "\"expr\":{\"sensor\":\"out\",\"metric\":\"\",\"op\":\"quiet\",\"value\":30}}";
+
+// Ticks every 100 ms' worth of loop, here every ten seconds, over (from, to].
+static void run(AlertEngine& e, uint32_t from, uint32_t to) {
+    for (uint32_t s = from + 10; s <= to; s += 10) e.tick(s * 1000u, T0 + s);
+}
+
+static void test_a_silent_sensor_raises_an_alert() {
+    AlertEngine e; e.begin(g_fs);
+    CHECK(setRules(e, SILENT));
+    AlertShown s[1];
+    run(e, 0, 1200);
+    feed(e, "out", "humidity", 50, T0 + 1200);         // any of its readings will do
+    run(e, 1200, 1200 + 1790);
+    feed(e, "in", "humidity", 50, T0 + 2990);          // another sensor's will not
+    CHECK_EQ(toasts(e), 0);
+    CHECK_EQ(e.showing(T0 + 2990, s, 1), 0);
+    run(e, 2990, 3000);
+    AlertToast t;
+    CHECK_EQ(toasts(e, &t), 1);
+    CHECK(t.values.n == 1 && t.values.v[0] == 30.0f);
+    run(e, 3000, 3000 + 4 * ALERT_STALE_S);            // said once, and it stays up
+    feed(e, "in", "humidity", 50, T0 + 3000 + 4 * ALERT_STALE_S);
+    CHECK_EQ(toasts(e), 0);
+    CHECK_EQ(e.showing(T0 + 3000 + 4 * ALERT_STALE_S, s, 1), 1);
+    CHECK(s[0].cond.last == 30.0f + 4 * ALERT_STALE_S / 60);
+    const uint32_t back = 3000 + 4 * ALERT_STALE_S + 5;
+    feed(e, "out", "temperature", 5, T0 + back);
+    CHECK_EQ(e.showing(T0 + back, s, 1), 0);           // over with the first reading
+    run(e, back, back + 1800);
+    CHECK_EQ(toasts(e), 1);                            // and a second silence is news
+}
+
+static void test_silence_and_the_clocks() {
+    AlertEngine e; e.begin(g_fs);
+    setRules(e, SILENT);
+    for (uint32_t s = 10; s <= 7200; s += 10) e.tick(s * 1000u, s);   // no clock yet
+    e.tick(7210 * 1000u, T0);
+    CHECK_EQ(toasts(e), 0);                            // no reading was let in either
+    run(e, 7210, 7210 + 1780);
+    CHECK_EQ(toasts(e), 0);
+    run(e, 7210 + 1780, 7210 + 1800);
+    CHECK_EQ(toasts(e), 1);
+    // millis() rolls over in the middle, and the clock is set a day on.
+    AlertEngine w; w.begin(g_fs);
+    const uint32_t ms = 0u - 600000u;
+    w.tick(ms, T0);                                    // up for 49 days by now
+    setRules(w, SILENT);
+    feed(w, "out", "humidity", 50, T0);
+    for (uint32_t s = 10; s <= 1790; s += 10) w.tick(ms + s * 1000u, T0 + s + (s > 900 ? 86400 : 0));
+    CHECK_EQ(toasts(w), 0);
+    w.tick(ms + 1800000u, T0 + 86400 + 1800);
+    CHECK_EQ(toasts(w), 1);
+}
+
+static void test_silence_in_rules() {
+    AlertEngine e; e.begin(g_fs);
+    setRules(e, SILENT);
+    CHECK(g_file.find("\"op\":\"quiet\"") != std::string::npos);
+    std::string zero(SILENT); zero.replace(zero.find("30"), 2, "0");
+    CHECK(!setRules(e, zero.c_str()));
+    run(e, 0, 1200);
+    // Another rule being added does not start the count again.
+    CHECK(setRules(e, (std::string(SILENT) + "," + HOT).c_str()));
+    run(e, 1200, 1800);
+    CHECK_EQ(toasts(e), 1);
+    CHECK(e.snooze("q", T0 + 3600));
+    run(e, 1800, 3590);
+    CHECK_EQ(toasts(e), 0);
+    run(e, 3590, 3600);
+    CHECK_EQ(toasts(e), 1);                            // still silent when the snooze ends
+    // With a reading's condition beside it, whichever comes last raises it.
+    AlertEngine b; b.begin(g_fs);
+    setRules(b, "{\"id\":\"q\",\"enabled\":true,\"expr\":{\"sensor\":\"out\",\"op\":\"quiet\",\"value\":1},"
+                "\"and\":[{\"sensor\":\"in\",\"metric\":\"temperature\",\"op\":\"<\",\"value\":5}]}");
+    run(b, 0, 120);
+    CHECK_EQ(toasts(b), 0);
+    feed(b, "in", "temperature", 3, T0 + 120);
+    CHECK_EQ(toasts(b), 1);
+}
+
 int main() {
     RUN(test_trend_measures_from_the_extreme);
     RUN(test_trend_forgets_and_survives_gaps);
@@ -388,5 +472,8 @@ int main() {
     RUN(test_written_and_read_back);
     RUN(test_a_value_keeps_to_what_it_measured);
     RUN(test_what_the_kindle_shows);
+    RUN(test_a_silent_sensor_raises_an_alert);
+    RUN(test_silence_and_the_clocks);
+    RUN(test_silence_in_rules);
     return SUMMARY();
 }

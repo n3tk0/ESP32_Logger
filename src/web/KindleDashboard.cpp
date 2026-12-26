@@ -666,6 +666,10 @@ static void kdBanner(KdBanner& b, const KindleConfig& skin, uint32_t now) {
     }
     strlcpy(b.text, a[0].name, sizeof(b.text));
     const AlertCond&     c  = a[0].cond;
+    if (c.op == AOP_QUIET) {
+        kdAlertQuietText(b.sub, sizeof(b.sub), c.last);
+        return;
+    }
     const KdMetricStyle* st = kdMetricStyle(c.metric);
     const bool  press = strcmp(c.metric, "pressure") == 0;
     const float v     = press ? kdPressureValue(c.last, skin.pressureUnit) : c.last;

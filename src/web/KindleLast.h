@@ -94,6 +94,14 @@ inline void kdAlertMovedText(char* out, size_t n, bool drop, float by, int decim
              part ? mins : mins / 60, part ? KD_T("min", "мин") : KD_T("h", "ч"));
 }
 
+/// And for a sensor that has gone silent: "no data for 42 min".
+inline void kdAlertQuietText(char* out, size_t n, float minutes) {
+    const unsigned mins = minutes > 0.0f ? (unsigned)minutes : 0u;
+    const bool hours = mins >= 120;
+    snprintf(out, n, "%s %u %s", KD_T("no data for", "няма данни от"), hours ? mins / 60 : mins,
+             hours ? KD_T("h", "ч") : KD_T("min", "мин"));
+}
+
 // ---------------------------------------------------------------------------
 // The copies
 // ---------------------------------------------------------------------------

@@ -406,8 +406,8 @@ page once (`ALERTS`).
 
 **A rule with the Kindle action puts its name across the top** for as long as it
 is firing: white on black in place of the outdoor heading, where the panel says
-that the collector does not answer, with what its first condition measured at the
-right when there is room (`ALERT_MSG`, `ALERT_SUB`, `banner()`). With several
+that the collector does not answer, with what its first condition measured (or how
+long its sensor has been silent) at the right when there is room (`ALERT_MSG`, `ALERT_SUB`, `banner()`). With several
 rules it is the two newest names and how many more there are. An outage takes the
 strip's place, and the battery badge, which stands on the same line, waits. The
 browser page writes the same words on the heading's own line. A change of the

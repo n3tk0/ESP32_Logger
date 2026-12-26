@@ -121,6 +121,10 @@ static void test_alert_words() {
     CHECK_STREQ(m, KD_T("-0.047 inHg in 3 h", "-0.047 inHg за 3 ч"));
     kdAlertMovedText(m, sizeof(m), false, 3.0f, 1, "\xC2\xB0", 1800);
     CHECK_STREQ(m, KD_T("+3.0\xC2\xB0 in 30 min", "+3.0\xC2\xB0 за 30 мин"));
+    kdAlertQuietText(m, sizeof(m), 42.0f);
+    CHECK_STREQ(m, KD_T("no data for 42 min", "няма данни от 42 мин"));
+    kdAlertQuietText(m, sizeof(m), 71582788.0f);          // the longest there is, whole
+    CHECK_STREQ(m, KD_T("no data for 1193046 h", "няма данни от 1193046 ч"));
 }
 
 static void test_caption_fit() {

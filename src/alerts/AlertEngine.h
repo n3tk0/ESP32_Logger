@@ -12,10 +12,11 @@
 // AlertEngine — rule-based alert evaluation for IoT sensor readings.
 //
 // Rules are persisted in /alerts.json on LittleFS.  evaluate() is called
-// from ProcessingTask after every successful sensor read.  A rule has one to
-// three conditions (AlertCond.h), each on a reading or on how far it has moved
-// within a window.  When all of them have held at the same time for at least
-// `duration_s` seconds, actions are dispatched:
+// from ProcessingTask after every successful sensor read, tick() between them.
+// A rule has one to three conditions (AlertCond.h), each on a reading, on how
+// far it has moved within a window, or on its sensor being silent.  When all of
+// them have held at the same time for at least `duration_s` seconds, actions
+// are dispatched:
 //   ACTION_TOAST   → pushed to an in-memory toast ring buffer (GET /api/alerts/toasts)
 //   ACTION_MQTT    → published to <prefix>/alerts/<rule_id> via MqttExporter
 //   ACTION_KINDLE  → its name across the top of the Kindle page for as long as
@@ -29,6 +30,7 @@
 constexpr int ALERT_MAX_RULES    = 8;   // max simultaneous rules
 constexpr int ALERT_HISTORY_MAX  = 16;  // in-RAM history ring
 constexpr int ALERT_TOAST_MAX    = 8;   // in-RAM toast ring
+constexpr uint32_t ALERT_TICK_MS = 10000;
 
 // Action bitmask values
 constexpr uint8_t ACTION_TOAST   = 0x01;
@@ -69,6 +71,13 @@ public:
     // Called from ProcessingTask for every incoming SensorReading.
     // Evaluates all enabled, non-snoozed rules against the reading.
     void evaluate(const SensorReading& r, uint32_t nowTs);
+
+    // Called from ProcessingTask on every turn of its loop, readings or none:
+    // counts how long the sensors that "no data" conditions are about have been
+    // silent, every ALERT_TICK_MS, and raises their alerts. `nowMs` is millis().
+    // Counting starts over with a restart, and waits for the clock to be set:
+    // until then no reading reaches evaluate() either.
+    void tick(uint32_t nowMs, uint32_t nowTs);
 
     // Serialise current state (rules + history) for GET /api/alerts.
     // `nowTs`: with it a rule whose sensors have all gone quiet is not firing.
@@ -157,7 +166,7 @@ private:
     // Sized for the worst case where every rule fires in one evaluate
     // call; in practice 1-2 fire per pass.
     // The array is evaluate()'s own, on its stack: this points at it while
-    // evaluate() holds _mutex and is null otherwise. A member array of its
+    // evaluate() or tick() holds _mutex and is null otherwise. A member array of its
     // own was 576 B of RAM, copied into that stack array on every call.
     static constexpr int PENDING_MQTT_MAX = 8;
     SensorReading* _pendingMqtt      = nullptr;
@@ -165,6 +174,9 @@ private:
 
     // ---- Helpers ------------------------------------------------------------
     AlertTrend* _trendFor(const char* sensor, const char* metric) const;
+    void  _settle(Rule& rule, bool all, bool mayStart, uint32_t nowTs);
+    static void _sendMqtt(const SensorReading* staged, int n);
+    uint32_t _lastTickMs = 0;
     static bool _fires(const Rule& r, uint32_t nowTs);
     bool  _trendsMissing = false;  // one of them found no memory
     bool  _syncTrends();           // make and drop histories to fit _rules
