@@ -96,8 +96,11 @@ inline void kdAlertMovedText(char* out, size_t n, bool drop, float by, int decim
 
 /// And for a sensor that has gone silent: "no data for 42 min".
 inline void kdAlertQuietText(char* out, size_t n, float minutes) {
-    const unsigned mins = minutes > 0.0f ? (unsigned)minutes : 0u;
-    const unsigned tenth = minutes > 0.0f && mins < 10 ? (unsigned)((minutes - (float)mins) * 10.0f) : 0u;
+    if (!(minutes > 0.0f)) minutes = 0.0f;
+    // Rounded as the web page rounds it (_quietText in iot-extensions.js).
+    const unsigned tenths = (unsigned)(minutes * 10.0f + 0.5f);
+    const unsigned tenth  = tenths < 100 ? tenths % 10 : 0u;
+    const unsigned mins   = tenths < 100 ? tenths / 10 : (unsigned)(minutes + 0.5f);
     if (tenth) {        // "1.5 min": only short ones say more than whole minutes
         snprintf(out, n, "%s %u.%u %s", KD_T("no data for", "няма данни от"), mins, tenth, KD_T("min", "мин"));
         return;

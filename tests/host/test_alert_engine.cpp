@@ -447,6 +447,15 @@ static void test_silence_in_rules() {
     CHECK_EQ(toasts(e), 0);
     run(e, 3590, 3600);
     CHECK_EQ(toasts(e), 1);                            // still silent when the snooze ends
+    // Switched off and on again, it counts from zero.
+    std::string off(SILENT); off.replace(off.find("true"), 4, "false");
+    CHECK(setRules(e, off.c_str()));
+    run(e, 3600, 7200);
+    CHECK(setRules(e, SILENT));
+    run(e, 7200, 9000);
+    CHECK_EQ(toasts(e), 0);
+    run(e, 9000, 9010);
+    CHECK_EQ(toasts(e), 1);
     // With a reading's condition beside it, whichever comes last raises it.
     AlertEngine b; b.begin(g_fs);
     setRules(b, "{\"id\":\"q\",\"enabled\":true,\"expr\":{\"sensor\":\"out\",\"op\":\"quiet\",\"value\":1},"

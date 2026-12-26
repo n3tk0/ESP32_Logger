@@ -123,7 +123,13 @@ static void test_alert_words() {
     CHECK_STREQ(m, KD_T("+3.0\xC2\xB0 in 30 min", "+3.0\xC2\xB0 за 30 мин"));
     kdAlertQuietText(m, sizeof(m), 1.5f);
     CHECK_STREQ(m, KD_T("no data for 1.5 min", "няма данни от 1.5 мин"));
-    kdAlertQuietText(m, sizeof(m), 42.7f);
+    kdAlertQuietText(m, sizeof(m), 1.3f);                 // 1.29999995 in a float
+    CHECK_STREQ(m, KD_T("no data for 1.3 min", "няма данни от 1.3 мин"));
+    kdAlertQuietText(m, sizeof(m), 70.0f / 60.0f);
+    CHECK_STREQ(m, KD_T("no data for 1.2 min", "няма данни от 1.2 мин"));
+    kdAlertQuietText(m, sizeof(m), 9.97f);
+    CHECK_STREQ(m, KD_T("no data for 10 min", "няма данни от 10 мин"));
+    kdAlertQuietText(m, sizeof(m), 42.3f);
     CHECK_STREQ(m, KD_T("no data for 42 min", "няма данни от 42 мин"));
     kdAlertQuietText(m, sizeof(m), 71582788.0f);          // the longest there is, whole
     CHECK_STREQ(m, KD_T("no data for 1193046 h", "няма данни от 1193046 ч"));
